@@ -143,3 +143,11 @@ export const normalizeStoredPlay = (row: StoredPlay, dataset: string, signer: Hi
   }
 }
 export type RecallPlay = ReturnType<typeof normalizeStoredPlay>
+
+export function catalogTrack(uri: string) {
+  const { track } = trackIdentity({ songUrl: uri }, 'unknown', '')
+  if (track.replay.status !== 'unchecked' || !track.uri) {
+    throw new HistoryError('INVALID_CATALOG_TRACK', 'Choose a playable catalog recording.')
+  }
+  return track
+}

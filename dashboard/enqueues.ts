@@ -1,16 +1,18 @@
 import type { LavalinkTrack } from '@lib/MusicManager'
 import type { PlaybackActor } from '@lib/PlayerController'
 
-import { digest, HistoryError, type RecallPlay } from './historyIdentity'
+import { catalogTrack, digest, HistoryError, type RecallPlay } from './historyIdentity'
+
+export type EnqueueItem = { clientItemId: string } & ({ playId: string } | { uri: string })
 
 export type EnqueueRequest = {
   operationId: string; issuedAt: string; instanceId: string; expectedQueueId: string | null
   placement: 'append' | 'next'; afterQueueItemId?: string | null; expectedQueueRevision?: number
   voiceChannelId?: string | null
-  items: Array<{ clientItemId: string; playId: string }>
+  items: EnqueueItem[]
 }
 export type QueueVersion = { instanceId: string; queueId: string | null; queueRevision: number; revision: number }
-export type ResolvedItem = { index: number; track: LavalinkTrack; play: RecallPlay }
+export type ResolvedItem = { index: number; track: LavalinkTrack; trackId: string }
 export type EnqueueReceipt = {
   operationId: string; instanceId: string; status: 'resolving' | 'completed' | 'failed'; statusUrl: string; receiptExpiresAt: string
   outcome?: 'all_queued' | 'partial' | 'none_queued'; counts?: { requested: number; queued: number; failed: number }
@@ -19,7 +21,7 @@ export type EnqueueReceipt = {
 }
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(value)
 const object = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
-const invalid = () => new HistoryError('INVALID_ENQUEUE', 'Supply a valid ordered history enqueue operation.')
+const invalid = () => new HistoryError('INVALID_ENQUEUE', 'Supply a valid ordered queue operation.')
 export const parseEnqueue = (value: unknown): EnqueueRequest => {
   const body = object(value)
   if (!body || Buffer.byteLength(JSON.stringify(body)) > 32768 || Object.keys(body).some((key) => !['operationId', 'issuedAt', 'instanceId', 'expectedQueueId', 'placement', 'afterQueueItemId', 'expectedQueueRevision', 'voiceChannelId', 'items'].includes(key))) throw invalid()
@@ -30,11 +32,18 @@ export const parseEnqueue = (value: unknown): EnqueueRequest => {
   if (body.voiceChannelId !== undefined && body.voiceChannelId !== null && (typeof body.voiceChannelId !== 'string' || !/^\d{17,20}$/.test(body.voiceChannelId))) throw invalid()
   if (!Array.isArray(body.items) || !body.items.length || body.items.length > 50) throw invalid()
   const ids = new Set<string>()
-  const items = body.items.map((value) => {
+  const items = body.items.map((value): EnqueueItem => {
     const item = object(value)
-    if (!item || Object.keys(item).some((key) => !['clientItemId', 'playId'].includes(key)) || typeof item.clientItemId !== 'string' || !item.clientItemId.trim() || item.clientItemId.length > 64 || ids.has(item.clientItemId) || typeof item.playId !== 'string' || !item.playId.startsWith('p1.') || item.playId.length > 8192) throw invalid()
+    if (!item || Object.keys(item).some((key) => !['clientItemId', 'playId', 'uri'].includes(key)) ||
+        typeof item.clientItemId !== 'string' || !item.clientItemId.trim() || item.clientItemId.length > 64 || ids.has(item.clientItemId)) throw invalid()
     ids.add(item.clientItemId)
-    return { clientItemId: item.clientItemId, playId: item.playId }
+    if (typeof item.playId === 'string' && item.playId.startsWith('p1.') && item.playId.length <= 8192 && item.uri === undefined) {
+      return { clientItemId: item.clientItemId, playId: item.playId }
+    }
+    if (typeof item.uri === 'string' && item.uri.length <= 500 && item.playId === undefined) {
+      return { clientItemId: item.clientItemId, uri: catalogTrack(item.uri).uri! }
+    }
+    throw invalid()
   })
   // Rebuild in a fixed field order, so JSON object key order is not an intent change.
   return { operationId: body.operationId, issuedAt: body.issuedAt, instanceId: body.instanceId, expectedQueueId: body.expectedQueueId as string | null, placement: body.placement as 'append' | 'next', afterQueueItemId: body.afterQueueItemId as string | null | undefined, expectedQueueRevision: body.expectedQueueRevision as number | undefined, voiceChannelId: body.voiceChannelId as string | null || null, items }
@@ -53,7 +62,7 @@ const safeError = (error: unknown) => error instanceof HistoryError
 export type EnqueueDependencies = {
   validatePlayId: (id: string) => unknown
   readPlay: (id: string) => Promise<RecallPlay>
-  resolve: (play: RecallPlay) => Promise<LavalinkTrack>
+  resolve: (track: RecallPlay['track']) => Promise<LavalinkTrack>
   prepareActor: () => Promise<PlaybackActor>
   commit: (request: EnqueueRequest, initialVoiceChannelId: string | null, resolved: ResolvedItem[], committed: (ids: string[], version: QueueVersion, idle: boolean) => void) => Promise<{ start?: () => Promise<void> }>
 }
@@ -82,7 +91,7 @@ export class EnqueueOperations {
       return structuredClone(existing.receipt)
     }
     if (Math.abs(this.now() - Date.parse(request.issuedAt)) > 300_000) throw new HistoryError('OPERATION_EXPIRED', 'This queue request expired. Refresh state before a new action.', 409)
-    request.items.forEach((item) => dependencies.validatePlayId(item.playId))
+    request.items.forEach((item) => { if ('playId' in item) dependencies.validatePlayId(item.playId) })
     for (const [id, entry] of this.receipts) if (entry.expires <= this.now()) this.receipts.delete(id)
     if (this.receipts.size >= 1000) throw new HistoryError('ENQUEUE_BUSY', 'The queue operation store is full. Try later.', 429)
     const expires = this.now() + 86_400_000
@@ -107,9 +116,9 @@ export class EnqueueOperations {
           try {
             if (this.now() >= deadline) throw new HistoryError('TRACK_RESOLUTION_TIMEOUT', 'The recording provider took too long.', 504)
             const value = await withDeadline((async () => {
-              const play = await dependencies.readPlay(item.playId)
-              const track = await dependencies.resolve(play)
-              return { play, track, index }
+              const recording = 'playId' in item ? (await dependencies.readPlay(item.playId)).track : catalogTrack(item.uri)
+              const track = await dependencies.resolve(recording)
+              return { trackId: recording.trackId, track, index }
             })(), Math.min(5000, deadline - this.now()))
             resolved.push(value)
           } catch (error) { results[index] = { ...item, status: 'failed', error: safeError(error) } }
@@ -118,7 +127,7 @@ export class EnqueueOperations {
       resolved.sort((a, b) => a.index - b.index)
       const effect = await dependencies.commit(request, initialVoiceChannelId, resolved, (ids, stateVersion, idle) => {
         // Called synchronously with queue admission, before any event subscriber or transport.
-        resolved.forEach((item, index) => { results[item.index] = { ...request.items[item.index], status: 'queued', queueItemId: ids[index], trackId: item.play.track.trackId } })
+        resolved.forEach((item, index) => { results[item.index] = { ...request.items[item.index], status: 'queued', queueItemId: ids[index], trackId: item.trackId } })
         Object.assign(receipt, { status: 'completed', outcome: resolved.length === request.items.length ? 'all_queued' : resolved.length ? 'partial' : 'none_queued', results, counts: { requested: request.items.length, queued: resolved.length, failed: request.items.length - resolved.length }, playbackStart: idle ? 'pending' : 'not_needed', stateVersion })
       })
       if (effect.start) {

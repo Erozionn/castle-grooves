@@ -77,18 +77,18 @@ export class PlayerController extends EventEmitter {
     if (queue && queue.voiceChannel.id !== channel.id && !actor.channelOverride) throw new HistoryError('VOICE_CHANNEL_MISMATCH', 'Join the bot voice channel to add music.', 409)
   }
 
-  async resolveHistoricalTrack(play: RecallPlay): Promise<LavalinkTrack> {
-    if (play.track.replay.status !== 'unchecked' || !play.track.uri) throw new HistoryError(play.track.replay.reason || 'TRACK_UNSUPPORTED', 'This recording cannot be replayed exactly.', 422)
+  async resolveExactTrack(recording: RecallPlay['track']): Promise<LavalinkTrack> {
+    if (recording.replay.status !== 'unchecked' || !recording.uri) throw new HistoryError(recording.replay.reason || 'TRACK_UNSUPPORTED', 'This recording cannot be replayed exactly.', 422)
     const node = this.musicManager.getNode()
     if (!node) throw new HistoryError('TRACK_PROVIDER_UNAVAILABLE', 'The recording provider is unavailable.', 503)
     // Bypass MusicManager.search: it deliberately offers mirrors/general search.
-    const result = await node.rest.resolve(play.track.uri)
+    const result = await node.rest.resolve(recording.uri)
     if (!result || result.loadType === 'empty') throw new HistoryError('TRACK_UNAVAILABLE', 'This recording is no longer available.', 422)
     if (result.loadType === 'error') throw new HistoryError('TRACK_PROVIDER_UNAVAILABLE', 'The recording provider could not resolve this track.', 503)
     if (result.loadType !== 'track') throw new HistoryError('TRACK_IDENTITY_MISMATCH', 'The provider returned a different recording.', 422)
     const track = result.data as LavalinkTrack
     const identity = trackIdentity({ songIdentifier: track.info.identifier, songUrl: track.info.uri }, track.info.sourceName, '')
-    if (identity.track.trackId !== play.track.trackId) throw new HistoryError('TRACK_IDENTITY_MISMATCH', 'The provider returned a different recording.', 422)
+    if (identity.track.trackId !== recording.trackId) throw new HistoryError('TRACK_IDENTITY_MISMATCH', 'The provider returned a different recording.', 422)
     return { ...track, userData: { exactHistoryReplay: true } }
   }
 

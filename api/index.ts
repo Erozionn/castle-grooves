@@ -218,7 +218,6 @@ function initApi(client: ClientType): Server {
   }))
   app.post('/api/v1/queue/enqueues', protectedRoute(true, async (request, response, user) => {
     if (!canControlPlayer(user.role)) throw new DashboardAuthError('FORBIDDEN', 'DJ permission is required.')
-    assertHistoryScope(guildId)
     const voiceChannelId = parseVoiceChannelId(request.body)
     const prepareActor = async () => {
       const { user: currentUser, member } = await getAuthorizedDashboardActor(request, client, guildId, config)
@@ -230,8 +229,9 @@ function initApi(client: ClientType): Server {
       return actor
     }
     const receipt = enqueues.register(`${guildId}:${user.id}`, request.body, {
-      validatePlayId: (id) => history.reference(id), readPlay: (id) => history.resolvePlay(id),
-      resolve: (play) => controller.resolveHistoricalTrack(play), prepareActor,
+      validatePlayId: (id) => { assertHistoryScope(guildId); return history.reference(id) },
+      readPlay: (id) => history.resolvePlay(id),
+      resolve: (recording) => controller.resolveExactTrack(recording), prepareActor,
       commit: (body, voiceChannelId, tracks, committed) => controller.commitHistoryEnqueue(body, voiceChannelId, tracks, prepareActor, committed),
     })
     response.status(receipt.status === 'resolving' ? 202 : 200).json(receipt)
