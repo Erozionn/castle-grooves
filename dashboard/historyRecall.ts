@@ -34,16 +34,18 @@ export const localCalendar = (playedAt: string, timezone: string, timeFrom?: str
 }
 
 export type RecallFilters = {
-  timezone: string; q: string; requesterIds: string[]; requesterUnknown: boolean; sources: string[]
+  timezone: string; q: string; trackId?: string; requesterIds: string[]; requesterUnknown: boolean; sources: string[]
   from: string | null; to: string | null; dateFrom: string | null; dateTo: string | null
   weekdays: number[]; timeFrom?: string; timeTo?: string; order: 'asc' | 'desc'; limit: number
   scanFrom: string; scanTo: string; range?: string
 }
 export const parseRecallFilters = (query: Record<string, unknown>, now = Date.now(), requesters = false): RecallFilters => {
-  const allowed = ['timezone', 'q', 'requesterIds', 'requesterUnknown', 'sources', 'from', 'to', 'dateFrom', 'dateTo', 'weekdays', 'timeFrom', 'timeTo', 'order', 'limit', 'range', 'requesterId', 'weekday', 'hourFrom', 'hourTo']
+  const allowed = ['timezone', 'q', 'trackId', 'requesterIds', 'requesterUnknown', 'sources', 'from', 'to', 'dateFrom', 'dateTo', 'weekdays', 'timeFrom', 'timeTo', 'order', 'limit', 'range', 'requesterId', 'weekday', 'hourFrom', 'hourTo']
   if (Object.entries(query).some(([key, value]) => !allowed.includes(key) || typeof value !== 'string')) throw invalid()
   const text = (key: string) => query[key] as string | undefined
   const timezone = validateTimezone(text('timezone'))
+  const trackId = text('trackId')
+  if (trackId !== undefined && (requesters || !/^t1_[A-Za-z0-9_-]{43}$/.test(trackId))) throw invalid()
   const q = text('q')?.trim() || ''
   if (Array.from(q).length > 200 || query.q !== undefined && !q) throw invalid()
   const list = (key: string, max: number, pattern: RegExp) => {
@@ -104,7 +106,7 @@ export const parseRecallFilters = (query: Record<string, unknown>, now = Date.no
   const scanTo = new Date(end + (dateFrom ? 2 * DAY : to ? 1 : 0)).toISOString()
   const order = text('order') || 'desc'
   if (!['asc', 'desc'].includes(order)) throw invalid()
-  return { timezone, q, requesterIds, requesterUnknown, sources, from: dateFrom ? null : from || scanFrom, to: dateFrom ? null : to || scanTo, dateFrom, dateTo, weekdays, timeFrom, timeTo, order: order as 'asc' | 'desc', limit: integerFilter(query.limit, 50, 1, requesters ? 50 : 100), scanFrom, scanTo, range }
+  return { timezone, q, ...(trackId ? { trackId } : {}), requesterIds, requesterUnknown, sources, from: dateFrom ? null : from || scanFrom, to: dateFrom ? null : to || scanTo, dateFrom, dateTo, weekdays, timeFrom, timeTo, order: order as 'asc' | 'desc', limit: integerFilter(query.limit, 50, 1, requesters ? 50 : 100), scanFrom, scanTo, range }
 }
 
 const recallMatcher = (filters: RecallFilters) => {
@@ -129,6 +131,7 @@ const recallMatcher = (filters: RecallFilters) => {
       return (!filters.requesterIds.length || filters.requesterIds.includes(requester?.id || '')) && (!filters.requesterUnknown || !requester)
     },
     track(track: RecallPlay['track'], matchText = true) {
+      if (filters.trackId && track.trackId !== filters.trackId) return false
       if (filters.sources.length && !filters.sources.includes(track.source)) return false
       if (!matchText || !terms.length) return true
       const text = fold(`${track.title || ''} ${track.artist || ''}`)

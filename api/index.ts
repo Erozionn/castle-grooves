@@ -20,6 +20,7 @@ import {
 import { getDashboardConfig } from '@dashboard/config'
 import { HistoryError, HistorySigner } from '@dashboard/historyIdentity'
 import { HistoryRecall } from '@dashboard/historyRecall'
+import { pickRoomSongs, playableIdentity, readDiscoverySeed, relatedSongs } from '@dashboard/discovery'
 import { HistoryCuration, type CurationMode } from '@dashboard/historyCuration'
 import { assertHistoryScope, createHistoryRead } from '@dashboard/historyStore'
 import { EnqueueOperations } from '@dashboard/enqueues'
@@ -246,7 +247,54 @@ function initApi(client: ClientType): Server {
     if (!query || query.length > 200) throw new PlayerControllerError('INVALID_SEARCH_QUERY', 'q must be between 1 and 200 characters.')
     const source = request.query.source === 'ytmsearch' ? 'ytmsearch' : request.query.source === 'scsearch' ? 'scsearch' : 'ytsearch'
     const result = await controller.search(query, source)
-    response.json({ results: result.tracks.slice(0, 25).map((track) => ({ title: track.info.title, artist: track.info.author, durationMs: track.info.length, uri: track.info.uri, artworkUrl: track.info.artworkUrl, source: track.info.sourceName })) })
+    response.json({ results: result.tracks.slice(0, 25).map(({ info }) => {
+      const song = { title: info.title, artist: info.author, durationMs: info.length, uri: info.uri, artworkUrl: info.artworkUrl, source: info.sourceName }
+      const identity = playableIdentity(song).track
+      return { ...song, ...(identity.identityKind !== 'unresolved' ? { trackId: identity.trackId } : {}) }
+    }) })
+  }))
+  app.use('/api/v1/discovery', (_request, response, next) => {
+    response.setHeader('Cache-Control', 'private, no-store')
+    next()
+  })
+  const listeners = (member: GuildMember) => [...(member.voice.channel?.members.values() || [])]
+    .filter(person => !person.user.bot).map(person => ({ id: person.id, username: person.displayName }))
+  const getDiscoveryPlays = () => {
+    assertHistoryScope(guildId)
+    return curation.discoveryPlays()
+  }
+  const discoveryQueue = (role: Parameters<typeof controller.getState>[0]) => {
+    const state = controller.getState(role)
+    const blocked = [state.currentTrack, ...state.queueItems].flatMap(track => track?.uri ? [track.uri] : [])
+    return { seed: state.currentTrack, activeRoomId: state.voiceChannel?.id, blocked }
+  }
+  app.get('/api/v1/discovery/related', protectedRoute(false, async (request, response, user, member) => {
+    const seed = readDiscoverySeed(request.query)
+    const { blocked } = discoveryQueue(user.role)
+    const [recorded, catalog] = await Promise.allSettled([
+      Promise.resolve().then(getDiscoveryPlays),
+      seed.artist ? controller.search(`"${seed.artist}" songs`, 'ytmsearch') : Promise.resolve(null),
+    ])
+    const tracks = catalog.status === 'fulfilled' ? catalog.value?.tracks.slice(0, 25).map(({ info }) => ({
+      title: info.title, artist: info.author, durationMs: info.length, uri: info.uri, artworkUrl: info.artworkUrl, source: info.sourceName,
+    })) || [] : []
+    response.json({
+      items: relatedSongs(recorded.status === 'fulfilled' ? recorded.value : [], tracks, seed, listeners(member), blocked),
+      catalogUnavailable: catalog.status === 'rejected' || catalog.value?.loadType === 'error',
+      historyUnavailable: recorded.status === 'rejected',
+    })
+  }))
+  app.get('/api/v1/discovery/room', protectedRoute(false, async (request, response, user, member) => {
+    const voice = member.voice.channel
+    const audience = listeners(member)
+    const previous = typeof request.query.previous === 'string'
+      ? request.query.previous.split(',').filter(id => /^t1_[A-Za-z0-9_-]{43}$/.test(id)).slice(0, 3) : []
+    const { seed, activeRoomId, blocked } = discoveryQueue(user.role)
+    const picks = await getDiscoveryPlays()
+    response.json({
+      room: voice ? { id: voice.id, name: voice.name } : null,
+      items: pickRoomSongs(picks, audience, voice?.id, voice?.id === activeRoomId ? seed : null, blocked, previous, Date.now()),
+    })
   }))
   app.post('/api/v1/queue/items', protectedRoute(true, async (request, response, user, member) => {
     if (!canControlPlayer(user.role)) throw new DashboardAuthError('FORBIDDEN', 'DJ permission is required.')

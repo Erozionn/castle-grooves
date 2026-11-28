@@ -6,6 +6,7 @@ export const DASHBOARD_INSTANCE_ID = randomUUID()
 
 export type DashboardTrack = {
   queueItemId: string
+  trackId?: string
   title: string
   artist: string
   durationMs: number

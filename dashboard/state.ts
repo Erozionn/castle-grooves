@@ -1,5 +1,7 @@
 import { Constants } from 'shoukaku'
 
+import { playableIdentity } from './discovery'
+
 import type { ClientType } from '@types'
 
 import type { LavalinkTrack, MusicQueue } from '../lib'
@@ -20,7 +22,7 @@ const trackSummary = (track: LavalinkTrack): DashboardTrack => {
       ? memberSummary(requester)
       : undefined
 
-  return {
+  const song = {
     queueItemId: track.userData?.queueItemId || 'unknown',
     title: track.info.title,
     artist: track.info.author,
@@ -30,6 +32,8 @@ const trackSummary = (track: LavalinkTrack): DashboardTrack => {
     source: track.info.sourceName,
     requester: requesterSummary,
   }
+  const identity = playableIdentity(song).track
+  return { ...song, ...(identity.identityKind !== 'unresolved' ? { trackId: identity.trackId } : {}) }
 }
 
 const currentPosition = (queue: MusicQueue): number => {

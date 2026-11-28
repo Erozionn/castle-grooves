@@ -1,5 +1,7 @@
 import crypto from 'node:crypto'
 
+import { trackIdentity } from './historyIdentity'
+
 import type { SongHistory } from '@types'
 import ENV from '@constants/Env'
 import { queryApi } from '@hooks/InfluxDb'
@@ -17,6 +19,7 @@ export type HistoryPlay = {
     artworkUrl: string | null
     source: string
     sourceIdentifier: string | null
+    trackId?: string
   }
   requester: { id: string; usernameAtPlay: string | null; avatarUrlAtPlay: string | null } | null
 }
@@ -53,6 +56,9 @@ export const normalizeHistoryPlay = (row: SongHistory): HistoryPlay => {
   const durationMs = Number.isFinite(duration) && duration >= 0 ? duration : null
   const playedAt = new Date(row._time).toISOString()
   const key = [playedAt, row.songHash || '', requestedById || '', sourceIdentifier || row.songUrl || '', title || ''].join('|')
+  const identity = trackIdentity({
+    ...row, title, artist,
+  }, row.source, key).track
   return {
     playId: crypto.createHash('sha256').update(key).digest('base64url').slice(0, 32),
     playedAt,
@@ -61,10 +67,11 @@ export const normalizeHistoryPlay = (row: SongHistory): HistoryPlay => {
       title,
       artist,
       durationMs,
-      uri: nonEmpty(row.songUrl),
+      uri: identity.uri || nonEmpty(row.songUrl),
       artworkUrl: nonEmpty(row.songThumbnail),
       source: nonEmpty(row.source) || 'unknown',
       sourceIdentifier,
+      ...(identity.identityKind !== 'unresolved' ? { trackId: identity.trackId } : {}),
     },
     requester: requestedById
       ? { id: requestedById, usernameAtPlay: nonEmpty(row.requestedByUsername), avatarUrlAtPlay: nonEmpty(row.requestedByAvatar) }

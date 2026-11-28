@@ -139,6 +139,7 @@ export const normalizeStoredPlay = (row: StoredPlay, dataset: string, signer: Hi
     playId, playedAt, eventKind: 'track_start' as const, dataset: 'song_play' as const,
     ...trackIdentity(row.fields, tags.source, playId),
     requester,
+    ...(row.fields.voiceChannelId ? { voiceChannelId: clean(row.fields.voiceChannelId) } : {}),
   }
 }
 export type RecallPlay = ReturnType<typeof normalizeStoredPlay>

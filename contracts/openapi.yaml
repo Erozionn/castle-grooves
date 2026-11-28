@@ -44,6 +44,31 @@ paths:
       operationId: playerAction
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PlayerAction' } } } }
       responses: { '200': { $ref: '#/components/responses/State' }, '400': { $ref: '#/components/responses/Error' }, '401': { $ref: '#/components/responses/Error' }, '403': { $ref: '#/components/responses/Error' }, '409': { $ref: '#/components/responses/Error' } }
+  /api/v1/discovery/related:
+    get:
+      operationId: relatedSongs
+      parameters:
+        - { name: title, in: query, required: true, schema: { type: string, maxLength: 500 } }
+        - { name: artist, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: trackId, in: query, schema: { type: string } }
+        - { name: uri, in: query, schema: { type: string, maxLength: 500 } }
+      responses:
+        '200':
+          description: Distinct playable recordings related to the seed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelatedSongs' }
+  /api/v1/discovery/room:
+    get:
+      operationId: roomSongPicks
+      parameters:
+        - { name: previous, in: query, schema: { type: string }, description: Comma-separated track IDs from the previous picks. }
+      responses:
+        '200':
+          description: Up to three picks based on current voice membership and recorded requests.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoomSongPicks' }
   /api/v1/search:
     get:
       operationId: search
@@ -101,6 +126,7 @@ paths:
         - { name: to, in: query, schema: { type: string, format: date-time } }
         - { name: cursor, in: query, schema: { type: string } }
         - { name: q, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: trackId, in: query, schema: { type: string, pattern: '^t1_[A-Za-z0-9_-]{43}$' }, description: Exact recording ID. }
         - { name: requesterId, in: query, schema: { type: string } }
         - { name: requesterIds, in: query, schema: { type: string, description: Comma-separated requester IDs } }
         - { name: requesterUnknown, in: query, schema: { type: boolean } }
@@ -193,8 +219,44 @@ components:
     ErrorEnvelope: { type: object, required: [error], properties: { error: { type: object, required: [code, message, requestId], properties: { code: { type: string }, message: { type: string }, requestId: { type: string, format: uuid } } } } }
     SessionUser: { type: object, required: [id, username, avatarUrl, role], properties: { id: { type: string }, username: { type: string }, avatarUrl: { type: [string, 'null'], format: uri }, role: { enum: [admin, dj, viewer] } } }
     Requester: { type: object, required: [id, username, avatarUrl], properties: { id: { type: string }, username: { type: string }, avatarUrl: { type: string, format: uri } } }
-    Track: { type: object, required: [queueItemId, title, artist, durationMs, uri, artworkUrl, source], properties: { queueItemId: { type: string, format: uuid }, title: { type: string }, artist: { type: string }, durationMs: { type: integer, minimum: 0 }, uri: { type: [string, 'null'], format: uri }, artworkUrl: { type: [string, 'null'], format: uri }, source: { type: string }, requester: { $ref: '#/components/schemas/Requester' } } }
-    SearchTrack: { type: object, required: [title, artist, durationMs, uri, artworkUrl, source], properties: { title: { type: string }, artist: { type: string }, durationMs: { type: integer }, uri: { type: [string, 'null'] }, artworkUrl: { type: [string, 'null'] }, source: { type: string } } }
+    Track: { type: object, required: [queueItemId, title, artist, durationMs, uri, artworkUrl, source], properties: { queueItemId: { type: string, format: uuid }, trackId: { type: string }, title: { type: string }, artist: { type: string }, durationMs: { type: integer, minimum: 0 }, uri: { type: [string, 'null'], format: uri }, artworkUrl: { type: [string, 'null'], format: uri }, source: { type: string }, requester: { $ref: '#/components/schemas/Requester' } } }
+    DiscoverySong:
+      type: object
+      required: [title, artist, durationMs, uri, artworkUrl, source]
+      properties:
+        trackId: { type: string }
+        title: { type: string }
+        artist: { type: string }
+        durationMs: { type: [integer, 'null'], minimum: 0 }
+        uri: { type: [string, 'null'] }
+        artworkUrl: { type: [string, 'null'] }
+        source: { type: string }
+    SongSuggestion:
+      type: object
+      required: [song, kind, reason]
+      properties:
+        song: { $ref: '#/components/schemas/DiscoverySong' }
+        kind: { enum: [favorite, rediscovery, follow-up, room-classic, server, played-together, same-artist] }
+        reason: { type: string }
+    RelatedSongs:
+      type: object
+      required: [items, historyUnavailable, catalogUnavailable]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SongSuggestion' }, maxItems: 6 }
+        historyUnavailable: { type: boolean }
+        catalogUnavailable: { type: boolean }
+    RoomSongPicks:
+      type: object
+      required: [room, items]
+      properties:
+        room:
+          type: [object, 'null']
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        items: { type: array, items: { $ref: '#/components/schemas/SongSuggestion' }, maxItems: 3 }
+    SearchTrack: { type: object, required: [title, artist, durationMs, uri, artworkUrl, source], properties: { trackId: { type: string }, title: { type: string }, artist: { type: string }, durationMs: { type: integer }, uri: { type: [string, 'null'] }, artworkUrl: { type: [string, 'null'] }, source: { type: string } } }
     DashboardState: { type: object, required: [contractVersion, revision, serverTime, guild, player, currentTrack, voiceChannel, queueItems, voiceMembers, services, capabilities], properties: { contractVersion: { const: 1.0.0 }, revision: { type: integer, minimum: 0 }, serverTime: { type: string, format: date-time }, guild: { type: object, required: [id, name, iconUrl], properties: { id: { type: string }, name: { type: string }, iconUrl: { type: [string, 'null'], format: uri } } }, player: { type: object, required: [status, positionMs, durationMs, volume, repeatMode], properties: { status: { enum: [idle, playing, paused] }, positionMs: { type: integer }, durationMs: { type: integer }, volume: { type: integer }, repeatMode: { enum: [off, track, queue] } } }, currentTrack: { anyOf: [ { $ref: '#/components/schemas/Track' }, { type: 'null' } ] }, voiceChannel: { anyOf: [ { type: object, required: [id, name], properties: { id: { type: string }, name: { type: string } } }, { type: 'null' } ] }, queueItems: { type: array, items: { $ref: '#/components/schemas/Track' } }, voiceMembers: { type: array, items: { $ref: '#/components/schemas/Requester' } }, services: { type: object, required: [botConnected, lavalinkConnected], properties: { botConnected: { type: boolean }, lavalinkConnected: { type: boolean } } }, capabilities: { type: object, required: [canControl, canManageQueue], properties: { canControl: { type: boolean }, canManageQueue: { type: boolean } } } } }
     PlayerAction:
       oneOf:
@@ -224,7 +286,7 @@ components:
         counts: { type: object, required: [beforeReturned, afterReturned], properties: { beforeReturned: { type: integer }, afterReturned: { type: integer } } }
         truncated: { type: object, required: [before, after], properties: { before: { type: boolean }, after: { type: boolean } } }
     HistoryRoomPicks: { type: object, required: [timezone, range, isTruncated, members], properties: { timezone: { type: string }, range: { enum: [24h, weekly, monthly, yearly] }, isTruncated: { type: boolean, description: "True when more than 1,000 plays matched the selected range." }, members: { type: array, items: { type: object, required: [member, picks], properties: { member: { $ref: '#/components/schemas/Requester' }, picks: { type: array, maxItems: 3, items: { type: object, required: [play, playCount, lastPlayedAt], properties: { play: { $ref: '#/components/schemas/HistoryPlay' }, playCount: { type: integer, minimum: 1 }, lastPlayedAt: { type: string, format: date-time } } } } } } } } }
-    HistoryInsights: { type: object, required: [timezone, range, totalStarts, isTruncated, daily, weekdayHours, topArtists, topTracks, risingTracks, topRequesters], properties: { timezone: { type: string }, range: { enum: [24h, weekly, monthly, yearly] }, totalStarts: { type: integer, minimum: 0 }, isTruncated: { type: boolean, description: "True when more than 1,000 records matched the range." }, daily: { type: array, items: { type: object, required: [date, starts], properties: { date: { type: string, pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, starts: { type: integer, minimum: 0 } } } }, weekdayHours: { type: array, items: { type: object, required: [weekday, hour, starts], properties: { weekday: { type: integer, minimum: 0, maximum: 6 }, hour: { type: integer, minimum: 0, maximum: 23 }, starts: { type: integer, minimum: 0 } } } }, topArtists: { type: array, items: { type: object, required: [artist, starts], properties: { artist: { type: string }, starts: { type: integer, minimum: 0 } } } }, topTracks: { type: array, items: { type: object, required: [title, artist, uri, lastPlayedAt, starts], properties: { title: { type: string }, artist: { type: [string, 'null'] }, uri: { type: [string, 'null'], format: uri }, lastPlayedAt: { type: string, format: date-time }, starts: { type: integer, minimum: 0 } } } }, risingTracks: { type: array, items: { type: object, required: [title, artist, uri, recentStarts, previousStarts], properties: { title: { type: string }, artist: { type: [string, 'null'] }, uri: { type: [string, 'null'], format: uri }, recentStarts: { type: integer, minimum: 0 }, previousStarts: { type: integer, minimum: 0 } } } }, topRequesters: { type: array, items: { type: object, required: [id, username, starts], properties: { id: { type: string }, username: { type: string }, starts: { type: integer, minimum: 0 } } } } } }
+    HistoryInsights: { type: object, required: [timezone, range, totalStarts, isTruncated, daily, weekdayHours, topArtists, topTracks, risingTracks, topRequesters], properties: { timezone: { type: string }, range: { enum: [24h, weekly, monthly, yearly] }, totalStarts: { type: integer, minimum: 0 }, isTruncated: { type: boolean, description: "True when more than 1,000 records matched the range." }, daily: { type: array, items: { type: object, required: [date, starts], properties: { date: { type: string, pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, starts: { type: integer, minimum: 0 } } } }, weekdayHours: { type: array, items: { type: object, required: [weekday, hour, starts], properties: { weekday: { type: integer, minimum: 0, maximum: 6 }, hour: { type: integer, minimum: 0, maximum: 23 }, starts: { type: integer, minimum: 0 } } } }, topArtists: { type: array, items: { type: object, required: [artist, starts], properties: { artist: { type: string }, starts: { type: integer, minimum: 0 } } } }, topTracks: { type: array, items: { type: object, required: [title, artist, uri, lastPlayedAt, starts], properties: { trackId: { type: string }, title: { type: string }, artist: { type: [string, 'null'] }, uri: { type: [string, 'null'], format: uri }, lastPlayedAt: { type: string, format: date-time }, starts: { type: integer, minimum: 0 } } } }, risingTracks: { type: array, items: { type: object, required: [title, artist, uri, recentStarts, previousStarts], properties: { trackId: { type: string }, title: { type: string }, artist: { type: [string, 'null'] }, uri: { type: [string, 'null'], format: uri }, recentStarts: { type: integer, minimum: 0 }, previousStarts: { type: integer, minimum: 0 } } } }, topRequesters: { type: array, items: { type: object, required: [id, username, starts], properties: { id: { type: string }, username: { type: string }, starts: { type: integer, minimum: 0 } } } } } }
     HistoryCoverage:
       type: object
       required: [datasets, legacySongIncluded, completeness, earliestVerifiedPlayAt, latestVerifiedPlayAt]

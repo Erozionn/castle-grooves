@@ -161,6 +161,11 @@ export class HistoryCuration {
     return { plays: plays.values().sort((a, b) => comparePlays(b, a)), capturedAt: new Date(capturedAt).toISOString(), horizonFrom: new Date(horizonFrom).toISOString(), isTruncated: plays.isTruncated, coverage: historyCoverage }
   }
 
+  async discoveryPlays() {
+    const result = await this.scan('UTC')
+    return result.plays
+  }
+
   async curation(mode: CurationMode, timezone: string, members: { id: string; username: string }[], queuedUris: string[]) {
     if (!['people', 'rediscover', 'recent'].includes(mode)) throw new HistoryError('INVALID_CURATION_MODE', 'Choose People here, Rediscover, or Recent.')
     const snapshot = await this.scan(timezone)
