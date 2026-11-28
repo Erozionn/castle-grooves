@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events'
 
-import { Shoukaku, Connectors, Node, Player as ShoukakuPlayer, NodeOption } from 'shoukaku'
+import { Shoukaku, Connectors, Constants, Node, Player as ShoukakuPlayer, NodeOption } from 'shoukaku'
 import { Client, VoiceBasedChannel, GuildMember, Interaction } from 'discord.js'
 
 import { logLatency, startLatencyTimer } from '@utils/latency'
@@ -116,7 +116,7 @@ export class MusicManager extends EventEmitter {
 
       // If no nodes remain connected, exit so Docker restarts the container
       const connectedNodes = [...this.shoukaku.nodes.values()].filter(
-        (node) => node.state === 2 // NodeState.Connected = 2
+        (node) => node.state === Constants.State.CONNECTED
       )
       if (connectedNodes.length === 0) {
         logger.error('All nodes disconnected; exiting for container restart')

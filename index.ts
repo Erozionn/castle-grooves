@@ -2,6 +2,7 @@ import 'module-alias/register'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { Constants } from 'shoukaku'
 import {
   Client,
   Collection,
@@ -244,7 +245,7 @@ client.once('ready', async () => {
   const recordHeartbeat = () => {
     const queues = [...musicManager.queues.values()]
     const lavalinkConnected = [...musicManager.shoukaku.nodes.values()].some(
-      (node) => node.state === 2
+      (node) => node.state === Constants.State.CONNECTED
     )
 
     recordRuntimeHeartbeat({
