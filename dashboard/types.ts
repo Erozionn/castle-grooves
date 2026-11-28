@@ -44,6 +44,7 @@ export type PlayerAction =
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'skip' }
+  | { type: 'previous' }
   | { type: 'stop'; disconnect: true }
   | { type: 'seek'; positionMs: number }
   | { type: 'setVolume'; volume: number }

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 
 import { trackIdentity } from './historyIdentity'
+import { fluxStringLiteral } from './historyStore'
 
 import type { SongHistory } from '@types'
 import ENV from '@constants/Env'
@@ -135,11 +136,13 @@ export const getHistoryPageStrict = async ({ range, from, to, before, limit }: {
   if (cursorBefore && (Number.isNaN(cursorBefore.getTime()) || cursorBefore <= start || cursorBefore > end)) throw new Error('Invalid history cursor.')
   const fluxTime = (date: Date) => `time(v: ${JSON.stringify(date.toISOString())})`
   const cursorFilter = cursorBefore ? `\n    |> filter(fn: (r) => r["_time"] < ${fluxTime(cursorBefore)})` : ''
+  const guildFilter = ENV.GUILD_ID ? `
+    |> filter(fn: (r) => not exists r.guildId or r.guildId == ${fluxStringLiteral(ENV.GUILD_ID)})` : ''
   const query = `
-  from(bucket:"${ENV.INFLUX_BUCKET}")
+  from(bucket:${fluxStringLiteral(ENV.INFLUX_BUCKET || '')})
     |> range(start: ${fluxTime(start)}, stop: ${fluxTime(end)})
-    |> filter(fn: (r) => r["_measurement"] == "song_play")
-    |> filter(fn: (r) => r["_field"] == "songTitle" or r["_field"] == "artist" or r["_field"] == "title" or r["_field"] == "songUrl" or r["_field"] == "songIdentifier" or r["_field"] == "songThumbnail" or r["_field"] == "requestedByUsername" or r["_field"] == "requestedByAvatar")
+    |> filter(fn: (r) => r["_measurement"] == "song_play")${guildFilter}
+    |> filter(fn: (r) => r["_field"] == "songTitle" or r["_field"] == "artist" or r["_field"] == "title" or r["_field"] == "songUrl" or r["_field"] == "songIdentifier" or r["_field"] == "songThumbnail" or r["_field"] == "requestedByUsername" or r["_field"] == "requestedByAvatar" or r["_field"] == "duration")
     |> pivot(rowKey:["_time"], columnKey: ["_field"], valueColumn: "_value")
     |> group()
     |> sort(columns: ["_time"], desc: true)${cursorFilter}

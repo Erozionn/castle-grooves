@@ -116,6 +116,19 @@ paths:
         - { name: range, in: query, schema: { enum: [24h, weekly, monthly, yearly], default: monthly } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
       responses: { '200': { description: Listening history, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/HistoryItem' } } } } } } }, '401': { $ref: '#/components/responses/Error' }, '503': { $ref: '#/components/responses/Error' } }
+  /api/v1/history/recent:
+    get:
+      operationId: recentBoothPlays
+      responses:
+        '200':
+          description: Up to five recorded starts from the past week, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/HistoryPlay' } }
   /api/v1/history/plays:
     get:
       operationId: historyPlays
@@ -262,6 +275,7 @@ components:
       oneOf:
         - { type: object, required: [type], properties: { type: { const: pause } } }
         - { type: object, required: [type], properties: { type: { const: resume } } }
+        - { type: object, required: [type], properties: { type: { const: previous } } }
         - { type: object, required: [type], properties: { type: { const: skip } } }
         - { type: object, required: [type, disconnect], properties: { type: { const: stop }, disconnect: { const: true } } }
         - { type: object, required: [type, positionMs], properties: { type: { const: seek }, positionMs: { type: integer, minimum: 0 } } }
@@ -272,7 +286,7 @@ components:
         - { type: object, required: [type, queueItemIds], properties: { type: { const: reorder }, queueItemIds: { type: array, items: { type: string, format: uuid } } } }
         - { type: object, required: [type], properties: { type: { const: clear } } }
     HistoryItem: { type: object, required: [playedAt, title, uri, artworkUrl, requester, source], properties: { playedAt: { type: string, format: date-time }, title: { type: string }, uri: { type: string }, artworkUrl: { type: string }, requester: { $ref: '#/components/schemas/Requester' }, source: { type: string } } }
-    HistoryPlay: { type: object, required: [playId, playedAt, eventKind, track, requester], properties: { playId: { type: string }, playedAt: { type: string, format: date-time }, eventKind: { const: track_start }, track: { type: object, required: [title, artist, durationMs, uri, artworkUrl, source, sourceIdentifier], properties: { title: { type: [string, 'null'] }, artist: { type: [string, 'null'] }, durationMs: { type: [integer, 'null'], minimum: 0 }, uri: { type: [string, 'null'], format: uri }, artworkUrl: { type: [string, 'null'], format: uri }, source: { type: string }, sourceIdentifier: { type: [string, 'null'] } } }, requester: { anyOf: [ { type: object, required: [id, usernameAtPlay, avatarUrlAtPlay], properties: { id: { type: string }, usernameAtPlay: { type: [string, 'null'] }, avatarUrlAtPlay: { type: [string, 'null'], format: uri } } }, { type: 'null' } ] } } }
+    HistoryPlay: { type: object, required: [playId, playedAt, eventKind, track, requester], properties: { playId: { type: string }, playedAt: { type: string, format: date-time }, eventKind: { const: track_start }, track: { type: object, required: [title, artist, durationMs, uri, artworkUrl, source, sourceIdentifier], properties: { trackId: { type: string }, title: { type: [string, 'null'] }, artist: { type: [string, 'null'] }, durationMs: { type: [integer, 'null'], minimum: 0 }, uri: { type: [string, 'null'], format: uri }, artworkUrl: { type: [string, 'null'], format: uri }, source: { type: string }, sourceIdentifier: { type: [string, 'null'] } } }, requester: { anyOf: [ { type: object, required: [id, usernameAtPlay, avatarUrlAtPlay], properties: { id: { type: string }, usernameAtPlay: { type: [string, 'null'] }, avatarUrlAtPlay: { type: [string, 'null'], format: uri } } }, { type: 'null' } ] } } }
     HistoryPlayContext:
       type: object
       required: [timezone, anchorPlayId, radiusMinutes, items, orderedPlayIds, gaps, counts, truncated]

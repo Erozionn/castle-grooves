@@ -226,6 +226,8 @@ export class PlayerController extends EventEmitter {
   }
 
   async performAction(action: PlayerAction): Promise<void> {
+    if (action.type === 'previous') return this.goBack()
+
     await this.runMutation(async () => {
       const queue = this.requireQueue()
       switch (action.type) {

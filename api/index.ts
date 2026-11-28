@@ -19,6 +19,7 @@ import {
 } from '@dashboard/auth'
 import { getDashboardConfig } from '@dashboard/config'
 import { HistoryError, HistorySigner } from '@dashboard/historyIdentity'
+import { getHistoryPageStrict } from '@dashboard/history'
 import { HistoryRecall } from '@dashboard/historyRecall'
 import { pickRoomSongs, playableIdentity, readDiscoverySeed, relatedSongs } from '@dashboard/discovery'
 import { HistoryCuration, type CurationMode } from '@dashboard/historyCuration'
@@ -55,6 +56,7 @@ const parsePlayerAction = (body: unknown): PlayerAction => {
     case 'pause':
     case 'resume':
     case 'skip':
+    case 'previous':
       return { type: action.type }
     case 'stop':
       if (action.disconnect !== true) throw new PlayerControllerError('INVALID_ACTION', 'Stop must explicitly disconnect.')
@@ -361,6 +363,11 @@ function initApi(client: ClientType): Server {
       response.off('close', onClose)
     }
   }
+  app.get('/api/v1/history/recent', protectedRoute(false, async (_request, response) => {
+    assertHistoryScope(guildId)
+    const { items } = await getHistoryPageStrict({ range: 'weekly', limit: 5 })
+    response.json({ items })
+  }))
   app.get('/api/v1/history/plays', protectedRoute(false, async (request, response, user) => {
     await sendHistorySearch(request, response, user.id)
   }))
