@@ -61,9 +61,9 @@ const fixture = (t: TestContext) => {
 
 for (const repeatMode of ['off', 'track', 'queue'] as const) {
   test(`Back immediately plays the previous song with repeat ${repeatMode}`, async (t) => {
-    const { queue, played, seeks } = fixture(t)
+    const { queue, controller, played, seeks } = fixture(t)
     queue.repeatMode = repeatMode
-    await backButton(queue)
+    await controller.performAction({ type: 'previous' })
 
     assert.deepEqual(played, ['Previous'])
     assert.equal(queue.currentTrack?.info.title, 'Previous')

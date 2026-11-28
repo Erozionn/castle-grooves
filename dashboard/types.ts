@@ -6,6 +6,7 @@ export const DASHBOARD_INSTANCE_ID = randomUUID()
 
 export type DashboardTrack = {
   queueItemId: string
+  trackId?: string
   title: string
   artist: string
   durationMs: number
@@ -43,6 +44,7 @@ export type PlayerAction =
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'skip' }
+  | { type: 'previous' }
   | { type: 'stop'; disconnect: true }
   | { type: 'seek'; positionMs: number }
   | { type: 'setVolume'; volume: number }
