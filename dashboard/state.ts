@@ -1,3 +1,7 @@
+import { Constants } from 'shoukaku'
+
+import { playableIdentity } from './discovery'
+
 import type { ClientType } from '@types'
 
 import type { LavalinkTrack, MusicQueue } from '../lib'
@@ -18,7 +22,7 @@ const trackSummary = (track: LavalinkTrack): DashboardTrack => {
       ? memberSummary(requester)
       : undefined
 
-  return {
+  const song = {
     queueItemId: track.userData?.queueItemId || 'unknown',
     title: track.info.title,
     artist: track.info.author,
@@ -28,6 +32,8 @@ const trackSummary = (track: LavalinkTrack): DashboardTrack => {
     source: track.info.sourceName,
     requester: requesterSummary,
   }
+  const identity = playableIdentity(song).track
+  return { ...song, ...(identity.identityKind !== 'unresolved' ? { trackId: identity.trackId } : {}) }
 }
 
 const currentPosition = (queue: MusicQueue): number => {
@@ -50,7 +56,7 @@ export const serializeDashboardState = (
   const currentTrack = queue?.currentTrack ? trackSummary(queue.currentTrack) : null
   const voiceChannel = queue?.voiceChannel
   const status = queue?.isPaused ? 'paused' : queue?.isPlaying ? 'playing' : 'idle'
-  const lavalinkConnected = [...client.musicManager.shoukaku.nodes.values()].some((node) => node.state === 2)
+  const lavalinkConnected = [...client.musicManager.shoukaku.nodes.values()].some((node) => node.state === Constants.State.CONNECTED)
 
   return {
     contractVersion: DASHBOARD_CONTRACT_VERSION,
@@ -68,7 +74,7 @@ export const serializeDashboardState = (
       status,
       positionMs: queue ? currentPosition(queue) : 0,
       durationMs: currentTrack?.durationMs || 0,
-      volume: queue?.volume || 100,
+      volume: queue?.volume ?? 100,
       repeatMode: queue?.repeatMode || 'off',
     },
     currentTrack,

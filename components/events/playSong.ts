@@ -27,7 +27,7 @@ export default async (queue: MusicQueue, track: LavalinkTrack) => {
 
     // Recording analytics is useful, but it must not delay the player-start UI.
     try {
-      addSong(queue.isPlaying, track, track.userData?.requestedBy)
+      addSong(queue.isPlaying, track, track.userData?.requestedBy, queue.voiceChannel.id)
     } catch (error) {
       logger.error('Failed to record song start', error, { guildId: queue.guildId })
     }

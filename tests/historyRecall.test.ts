@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { HistorySigner, normalizeStoredPlay, trackIdentity, type StoredPlay } from '@dashboard/historyIdentity'
+import { HistoryError, HistorySigner, normalizeStoredPlay, trackIdentity, type StoredPlay } from '@dashboard/historyIdentity'
 import { HistoryRecall, localCalendar, matchesRecall, parseRecallFilters, type HistoryRead } from '@dashboard/historyRecall'
 import { assertHistoryScope, createHistoryRead, fluxStringLiteral } from '@dashboard/historyStore'
 
@@ -118,9 +118,15 @@ test('frozen pages retain ties, metadata and counts through late writes and dele
 })
 
 test('snapshot capacity does not evict valid pages; overflow never claims an exact partial result', async () => {
-  const service = new HistoryRecall('test', signer, fakeRead([row('2026-09-01T01:00:00Z')]), () => now)
-  for (let index = 0; index < 3; index += 1) await service.search(userId, { timezone })
-  await assert.rejects(service.search(userId, { timezone }), code('HISTORY_BUSY'))
+  const rows = [row('2026-09-01T01:00:00Z'), row('2026-09-01T02:00:00Z')]
+  const service = new HistoryRecall('test', signer, fakeRead(rows), () => now)
+  const searches = await Promise.all(Array.from({ length: 3 }, () => service.search(userId, { timezone, limit: '1' })))
+  await assert.rejects(service.search(userId, { timezone, limit: '1' }), code('HISTORY_BUSY'))
+  for (let index = 0; index < 6; index++) {
+    assert.equal((await service.search(userId, { timezone })).items.length, 2)
+    assert.equal((await service.search(userId, { timezone, q: 'Mira' }, 'requesters')).items.length, 1)
+  }
+  assert.equal((await service.search(userId, { cursor: searches[0].nextCursor })).items.length, 1)
   const overfull = new HistoryRecall('test', signer, async (_from, _to, consume) => { for (let index = 0; index < 10_001; index += 1) consume(row('2026-09-01T01:00:00Z', {}, { songHash: `${index}` })) }, () => now)
   await assert.rejects(overfull.search(userId, { timezone }), code('HISTORY_QUERY_TOO_BROAD'))
 })
@@ -141,7 +147,7 @@ test('repeated context lookups retain the response shape without consuming searc
     assert.equal(result.contractVersion, '1.1.0')
   }
   assert.equal((await service.search(userId, { cursor: searches[0].nextCursor })).items.length, 1)
-  await assert.rejects(service.search(userId, { timezone }), code('HISTORY_BUSY'))
+  await assert.rejects(service.search(userId, { timezone, limit: '1' }), code('HISTORY_BUSY'))
 })
 
 test('refresh replaces only the selected search after a successful read', async () => {
@@ -199,7 +205,6 @@ test('concurrent refreshes cannot claim the same replacement slot', async () => 
   hold = true
   const refresh = service.search(userId, { timezone, limit: '1', replaceSnapshot: original.snapshot.id })
   await assert.rejects(service.search(userId, { timezone, replaceSnapshot: original.snapshot.id }), code('HISTORY_BUSY'))
-  await assert.rejects(service.search(userId, { timezone }), code('HISTORY_BUSY'))
   releaseRead!()
   const updated = await refresh
   await assert.rejects(service.search(userId, { cursor: original.nextCursor }), code('HISTORY_SNAPSHOT_EXPIRED'))
@@ -284,6 +289,130 @@ test('stream reconstruction retains complete group tags, enforces limits, and ca
     assert.equal(cancelled, true)
     assert.deepEqual(seen[0].tags, { source: 'youtube', extraTag: 'value' })
     assert.equal(seen[0].time, '2026-09-01T00:00:00.123456789Z')
+    assert.doesNotMatch(query, /group\(columns/)
+  } finally { if (previous === undefined) delete process.env.HISTORY_LEGACY_GUILD_ID; else process.env.HISTORY_LEGACY_GUILD_ID = previous }
+})
+
+
+test('yearly search splits a partial timed-out window and preserves exact results and old play IDs', async () => {
+  const day = 86_400_000
+  const dates = [1, 45, 90, 180, 270, 365, 366].map((days) => new Date(now - days * day).toISOString())
+  const rows = dates.map((time, index) => row(time, {}, { songHash: String(index), legacyTag: 'keep' }))
+  const ranges: Array<{ from: number; to: number }> = []
+  let failNextRead = true
+  const read: HistoryRead = async (from, to, consume, options) => {
+    ranges.push({ from: Date.parse(from), to: Date.parse(to) })
+    assert.deepEqual(options?.requesterIds, [userId])
+    await fakeRead(rows)(from, to, consume)
+    if (failNextRead) {
+      failNextRead = false
+      throw new HistoryError('HISTORY_TIMEOUT', 'Simulated Influx timeout', 504)
+    }
+  }
+  const service = new HistoryRecall('test', signer, read, () => now)
+  const result = await service.search(userId, { timezone, range: 'yearly', requesterIds: userId })
+  assert.deepEqual(result.counts, { totalMatchedPlays: 6, exact: true })
+  assert.deepEqual(result.items.map((item: { playId: string }) => item.playId), rows.slice(0, -1).map((item) => normalizeStoredPlay(item, 'test', signer).playId))
+  assert.ok(ranges.length > 5)
+  assert.ok(ranges.every(({ from, to }) => to - from <= 90 * day))
+})
+
+test('requester directory projects the profile, counts missing-profile points and never signs play IDs', async () => {
+  const requestedById = ` ${userId} `
+  const rows = [
+    row('2020-09-01T01:00:00Z', { requestedByUsername: 'Mira Early' }, { requestedById }),
+    row('2025-09-01T01:00:00Z', { requestedByUsername: 'Ｍｉｒａ Modern' }, { requestedById }),
+    row('2025-10-01T01:00:00Z', { requestedByUsername: null }, { requestedById }),
+    row('2025-10-01T01:00:00Z', { requestedByUsername: 'Mira Early' }, { requestedById: 'invalid' }),
+  ]
+  let reads = 0
+  const read: HistoryRead = async (from, to, consume, options) => {
+    reads += 1
+    assert.equal(options?.projection, 'requesters')
+    await fakeRead(rows)(from, to, consume)
+  }
+  class DirectorySigner extends HistorySigner {
+    override sign(kind: string, payload: unknown) {
+      assert.notEqual(kind, 'p1')
+      return super.sign(kind, payload)
+    }
+  }
+  const service = new HistoryRecall('test', new DirectorySigner('test-directory-signing-key'), read, () => now)
+  const result = await service.search(userId, { timezone, q: 'early modern' }, 'requesters')
+  assert.ok(reads > 1)
+  assert.deepEqual(result.counts, { totalMatchedRequesters: 1, exact: true })
+  assert.deepEqual(result.items[0], {
+    id: userId, username: null, avatarUrl: null,
+    lastPlayedAt: '2025-10-01T01:00:00.000000000Z', playCount: 3, aliases: ['Mira Early', 'Ｍｉｒａ Modern'],
+  })
+  assert.equal(result.nextCursor, null)
+  const refreshed = await service.search(userId, { timezone, q: 'mira', replaceSnapshot: result.snapshot.id }, 'requesters')
+  assert.equal(refreshed.items[0].playCount, 3)
+})
+
+test('requester directory cursor slots remain independent of paginated play searches', async () => {
+  const rows = [
+    row('2026-09-01T01:00:00Z'),
+    row('2026-09-01T02:00:00Z', { requestedByUsername: 'Other' }, { requestedById: '100000000000000002' }),
+  ]
+  const service = new HistoryRecall('test', signer, fakeRead(rows), () => now)
+  const plays = await Promise.all(Array.from({ length: 3 }, () => service.search(userId, { timezone, limit: '1' })))
+  const requesters = await Promise.all(Array.from({ length: 3 }, () => service.search(userId, { timezone, limit: '1' }, 'requesters')))
+  assert.equal((await service.search(userId, { cursor: plays[0].nextCursor })).counts.totalMatchedPlays, 2)
+  assert.equal((await service.search(userId, { cursor: requesters[0].nextCursor }, 'requesters')).counts.totalMatchedRequesters, 2)
+  await assert.rejects(service.search(userId, { timezone, limit: '1' }, 'requesters'), code('HISTORY_BUSY'))
+})
+
+test('aborting a replacement cancels its Influx request, preserves the old page and leaves capacity reusable', async () => {
+  const previous = process.env.HISTORY_LEGACY_GUILD_ID
+  process.env.HISTORY_LEGACY_GUILD_ID = 'guild'
+  try {
+    let cancelled = 0
+    const queries: string[] = []
+    const api = { queryRows: (query: string, observer: any) => {
+      queries.push(query)
+      observer.useCancellable({ cancel: () => { cancelled += 1 } })
+    } }
+    const store = createHistoryRead('guild', () => api as never, 'test-bucket')
+    let slow = false
+    const rows = [row('2026-09-01T01:00:00Z'), row('2026-09-01T02:00:00Z')]
+    const read: HistoryRead = (from, to, consume, options) => slow
+      ? store(from, to, consume, options)
+      : fakeRead(rows)(from, to, consume, options)
+    const service = new HistoryRecall('test', signer, read, () => now)
+    const original = await service.search(userId, { timezone, limit: '1' })
+    slow = true
+    const abort = new AbortController()
+    const refresh = { timezone, limit: '1', replaceSnapshot: original.snapshot.id, requesterIds: userId }
+    const pending = service.search(userId, refresh, 'plays', abort.signal)
+    abort.abort()
+    await assert.rejects(pending, code('HISTORY_ABORTED'))
+    assert.equal(cancelled, 1)
+    assert.match(queries[0], /r\.requestedById =~ .*100000000000000001/)
+    assert.ok(queries[0].indexOf('requestedById') < queries[0].indexOf('pivot('))
+    assert.equal((await service.search(userId, { cursor: original.nextCursor })).items.length, 1)
+    slow = false
+    const resumed = await service.search(userId, refresh)
+    assert.equal(resumed.counts.totalMatchedPlays, 2)
+  } finally { if (previous === undefined) delete process.env.HISTORY_LEGACY_GUILD_ID; else process.env.HISTORY_LEGACY_GUILD_ID = previous }
+})
+
+test('requester Flux query collapses unrelated payloads before preserving point boundaries', async () => {
+  const previous = process.env.HISTORY_LEGACY_GUILD_ID
+  process.env.HISTORY_LEGACY_GUILD_ID = 'guild'
+  try {
+    let query = ''
+    const api = { queryRows: (flux: string, observer: any) => {
+      query = flux
+      observer.complete()
+    } }
+    const read = createHistoryRead('guild', () => api as never, 'test-bucket')
+    await read('2026-09-01T00:00:00Z', '2026-09-02T00:00:00Z', () => {}, { projection: 'requesters' })
+    assert.match(query, /r\.requestedById =~/)
+    assert.match(query, /not exists r\.guildId or r\.guildId == "guild"/)
+    assert.match(query, /r\._field == "requestedByUsername" or r\._field == "requestedByAvatar"/)
+    assert.match(query, /else "_historyPoint"/)
+    assert.ok(query.indexOf('map(') < query.indexOf('pivot('))
     assert.doesNotMatch(query, /group\(columns/)
   } finally { if (previous === undefined) delete process.env.HISTORY_LEGACY_GUILD_ID; else process.env.HISTORY_LEGACY_GUILD_ID = previous }
 })

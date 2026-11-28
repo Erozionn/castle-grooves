@@ -703,7 +703,7 @@ const getTotalSongsPlayedCount = async (timeRange = 'yearly') => {
  * - Only write when actually playing (no playing=false points)
  * - Uses song_play measurement
  */
-const addSong = (playing: boolean, track?: LavalinkTrack, requestedBy?: GuildMember) => {
+const addSong = (playing: boolean, track?: LavalinkTrack, requestedBy?: GuildMember, voiceChannelId?: string) => {
   if (!databaseWritesEnabled(Boolean(ENV.TS_NODE_DEV))) {
     console.log(
       '[addSongV2] Skipping DB write in dev mode (set ENABLE_DB_WRITES_IN_DEV=true to enable)'
@@ -751,6 +751,8 @@ const addSong = (playing: boolean, track?: LavalinkTrack, requestedBy?: GuildMem
     .stringField('requestedByAvatar', requestedBy.displayAvatarURL())
     .stringField('serializedTrack', serializeLavalinkTrack(track))
     .intField('duration', track.info.length || 0)
+
+  if (voiceChannelId) point.stringField('voiceChannelId', voiceChannelId)
 
   return writeAcknowledged(writeApi, point)
     .then(() => {

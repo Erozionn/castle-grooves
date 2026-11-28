@@ -1,5 +1,8 @@
 import crypto from 'node:crypto'
 
+import { trackIdentity } from './historyIdentity'
+import { fluxStringLiteral } from './historyStore'
+
 import type { SongHistory } from '@types'
 import ENV from '@constants/Env'
 import { queryApi } from '@hooks/InfluxDb'
@@ -17,6 +20,7 @@ export type HistoryPlay = {
     artworkUrl: string | null
     source: string
     sourceIdentifier: string | null
+    trackId?: string
   }
   requester: { id: string; usernameAtPlay: string | null; avatarUrlAtPlay: string | null } | null
 }
@@ -53,6 +57,9 @@ export const normalizeHistoryPlay = (row: SongHistory): HistoryPlay => {
   const durationMs = Number.isFinite(duration) && duration >= 0 ? duration : null
   const playedAt = new Date(row._time).toISOString()
   const key = [playedAt, row.songHash || '', requestedById || '', sourceIdentifier || row.songUrl || '', title || ''].join('|')
+  const identity = trackIdentity({
+    ...row, title, artist,
+  }, row.source, key).track
   return {
     playId: crypto.createHash('sha256').update(key).digest('base64url').slice(0, 32),
     playedAt,
@@ -61,10 +68,11 @@ export const normalizeHistoryPlay = (row: SongHistory): HistoryPlay => {
       title,
       artist,
       durationMs,
-      uri: nonEmpty(row.songUrl),
+      uri: identity.uri || nonEmpty(row.songUrl),
       artworkUrl: nonEmpty(row.songThumbnail),
       source: nonEmpty(row.source) || 'unknown',
       sourceIdentifier,
+      ...(identity.identityKind !== 'unresolved' ? { trackId: identity.trackId } : {}),
     },
     requester: requestedById
       ? { id: requestedById, usernameAtPlay: nonEmpty(row.requestedByUsername), avatarUrlAtPlay: nonEmpty(row.requestedByAvatar) }
@@ -128,11 +136,13 @@ export const getHistoryPageStrict = async ({ range, from, to, before, limit }: {
   if (cursorBefore && (Number.isNaN(cursorBefore.getTime()) || cursorBefore <= start || cursorBefore > end)) throw new Error('Invalid history cursor.')
   const fluxTime = (date: Date) => `time(v: ${JSON.stringify(date.toISOString())})`
   const cursorFilter = cursorBefore ? `\n    |> filter(fn: (r) => r["_time"] < ${fluxTime(cursorBefore)})` : ''
+  const guildFilter = ENV.GUILD_ID ? `
+    |> filter(fn: (r) => not exists r.guildId or r.guildId == ${fluxStringLiteral(ENV.GUILD_ID)})` : ''
   const query = `
-  from(bucket:"${ENV.INFLUX_BUCKET}")
+  from(bucket:${fluxStringLiteral(ENV.INFLUX_BUCKET || '')})
     |> range(start: ${fluxTime(start)}, stop: ${fluxTime(end)})
-    |> filter(fn: (r) => r["_measurement"] == "song_play")
-    |> filter(fn: (r) => r["_field"] == "songTitle" or r["_field"] == "artist" or r["_field"] == "title" or r["_field"] == "songUrl" or r["_field"] == "songIdentifier" or r["_field"] == "songThumbnail" or r["_field"] == "requestedByUsername" or r["_field"] == "requestedByAvatar")
+    |> filter(fn: (r) => r["_measurement"] == "song_play")${guildFilter}
+    |> filter(fn: (r) => r["_field"] == "songTitle" or r["_field"] == "artist" or r["_field"] == "title" or r["_field"] == "songUrl" or r["_field"] == "songIdentifier" or r["_field"] == "songThumbnail" or r["_field"] == "requestedByUsername" or r["_field"] == "requestedByAvatar" or r["_field"] == "duration")
     |> pivot(rowKey:["_time"], columnKey: ["_field"], valueColumn: "_value")
     |> group()
     |> sort(columns: ["_time"], desc: true)${cursorFilter}

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import { comparePlays, exactTime, instantTime, HistoryError, HistorySigner, normalizeStoredPlay, type PlayReference, type RecallPlay, type StoredPlay } from './historyIdentity'
+import { comparePlays, exactTime, instantTime, HistoryError, HistorySigner, normalizeStoredPlay, normalizeStoredRequester, type PlayReference, type RecallPlay, type StoredPlay } from './historyIdentity'
 
 const DAY = 86_400_000
 const MAX_SPAN = 3660 * DAY
@@ -34,16 +34,18 @@ export const localCalendar = (playedAt: string, timezone: string, timeFrom?: str
 }
 
 export type RecallFilters = {
-  timezone: string; q: string; requesterIds: string[]; requesterUnknown: boolean; sources: string[]
+  timezone: string; q: string; trackId?: string; requesterIds: string[]; requesterUnknown: boolean; sources: string[]
   from: string | null; to: string | null; dateFrom: string | null; dateTo: string | null
   weekdays: number[]; timeFrom?: string; timeTo?: string; order: 'asc' | 'desc'; limit: number
   scanFrom: string; scanTo: string; range?: string
 }
 export const parseRecallFilters = (query: Record<string, unknown>, now = Date.now(), requesters = false): RecallFilters => {
-  const allowed = ['timezone', 'q', 'requesterIds', 'requesterUnknown', 'sources', 'from', 'to', 'dateFrom', 'dateTo', 'weekdays', 'timeFrom', 'timeTo', 'order', 'limit', 'range', 'requesterId', 'weekday', 'hourFrom', 'hourTo']
+  const allowed = ['timezone', 'q', 'trackId', 'requesterIds', 'requesterUnknown', 'sources', 'from', 'to', 'dateFrom', 'dateTo', 'weekdays', 'timeFrom', 'timeTo', 'order', 'limit', 'range', 'requesterId', 'weekday', 'hourFrom', 'hourTo']
   if (Object.entries(query).some(([key, value]) => !allowed.includes(key) || typeof value !== 'string')) throw invalid()
   const text = (key: string) => query[key] as string | undefined
   const timezone = validateTimezone(text('timezone'))
+  const trackId = text('trackId')
+  if (trackId !== undefined && (requesters || !/^t1_[A-Za-z0-9_-]{43}$/.test(trackId))) throw invalid()
   const q = text('q')?.trim() || ''
   if (Array.from(q).length > 200 || query.q !== undefined && !q) throw invalid()
   const list = (key: string, max: number, pattern: RegExp) => {
@@ -104,29 +106,86 @@ export const parseRecallFilters = (query: Record<string, unknown>, now = Date.no
   const scanTo = new Date(end + (dateFrom ? 2 * DAY : to ? 1 : 0)).toISOString()
   const order = text('order') || 'desc'
   if (!['asc', 'desc'].includes(order)) throw invalid()
-  return { timezone, q, requesterIds, requesterUnknown, sources, from: dateFrom ? null : from || scanFrom, to: dateFrom ? null : to || scanTo, dateFrom, dateTo, weekdays, timeFrom, timeTo, order: order as 'asc' | 'desc', limit: integerFilter(query.limit, 50, 1, requesters ? 50 : 100), scanFrom, scanTo, range }
+  return { timezone, q, ...(trackId ? { trackId } : {}), requesterIds, requesterUnknown, sources, from: dateFrom ? null : from || scanFrom, to: dateFrom ? null : to || scanTo, dateFrom, dateTo, weekdays, timeFrom, timeTo, order: order as 'asc' | 'desc', limit: integerFilter(query.limit, 50, 1, requesters ? 50 : 100), scanFrom, scanTo, range }
+}
+
+const recallMatcher = (filters: RecallFilters) => {
+  const from = filters.from && instantTime(filters.from)
+  const to = filters.to && instantTime(filters.to)
+  const { dateFrom, dateTo, timezone, timeFrom, timeTo, weekdays } = filters
+  const terms = fold(filters.q).split(/\s+/).filter(Boolean)
+  return {
+    time(playedAt: string) {
+      if (from && playedAt < from || to && playedAt >= to) return false
+      if (!dateFrom && !weekdays.length && !timeFrom) return true
+      const local = localCalendar(playedAt, timezone, timeFrom, timeTo)
+      if (dateFrom && (local.filterDate < dateFrom || local.filterDate >= dateTo!)) return false
+      if (weekdays.length) {
+        const weekday = new Date(`${local.filterDate}T12:00:00Z`).getUTCDay() || 7
+        if (!weekdays.includes(weekday)) return false
+      }
+      const time = local.time.slice(0, 5)
+      return !timeFrom || !timeTo || (timeFrom < timeTo ? time >= timeFrom && time < timeTo : time >= timeFrom || time < timeTo)
+    },
+    requester(requester: RecallPlay['requester']) {
+      return (!filters.requesterIds.length || filters.requesterIds.includes(requester?.id || '')) && (!filters.requesterUnknown || !requester)
+    },
+    track(track: RecallPlay['track'], matchText = true) {
+      if (filters.trackId && track.trackId !== filters.trackId) return false
+      if (filters.sources.length && !filters.sources.includes(track.source)) return false
+      if (!matchText || !terms.length) return true
+      const text = fold(`${track.title || ''} ${track.artist || ''}`)
+      return terms.every((term) => text.includes(term))
+    },
+    aliases(aliases: Set<string>) {
+      if (!terms.length) return true
+      const text = fold([...aliases].join(' '))
+      return terms.every((term) => text.includes(term))
+    },
+  }
 }
 
 export const matchesRecall = (play: RecallPlay, filters: RecallFilters) => {
-  if (filters.from && exactTime(play.playedAt) < instantTime(filters.from) || filters.to && exactTime(play.playedAt) >= instantTime(filters.to)) return false
-  const local = localCalendar(play.playedAt, filters.timezone, filters.timeFrom, filters.timeTo)
-  const terms = fold(filters.q).split(/\s+/).filter(Boolean)
-  if (!terms.every((term) => fold(`${play.track.title || ''} ${play.track.artist || ''}`).includes(term))) return false
-  if (filters.requesterIds.length && !filters.requesterIds.includes(play.requester?.id || '')) return false
-  if (filters.requesterUnknown && play.requester || filters.sources.length && !filters.sources.includes(play.track.source)) return false
-  if (filters.dateFrom && (local.filterDate < filters.dateFrom || local.filterDate >= filters.dateTo!)) return false
-  const weekday = new Date(`${local.filterDate}T12:00:00Z`).getUTCDay() || 7
-  if (filters.weekdays.length && !filters.weekdays.includes(weekday)) return false
-  const time = local.time.slice(0, 5)
-  if (filters.timeFrom && filters.timeTo && (filters.timeFrom < filters.timeTo ? time < filters.timeFrom || time >= filters.timeTo : time < filters.timeFrom && time >= filters.timeTo)) return false
-  return true
+  const matcher = recallMatcher(filters)
+  return matcher.time(exactTime(play.playedAt)) && matcher.requester(play.requester) && matcher.track(play.track)
 }
 
 export const historyCoverage = { datasets: ['song_play'], legacySongIncluded: false, completeness: 'unknown', earliestVerifiedPlayAt: null, latestVerifiedPlayAt: null }
-export type HistoryRead = (from: string, to: string, consume: (row: StoredPlay) => void) => Promise<void>
-type Snapshot = { owner: string; kind: string; expires: number; bytes: number; items: unknown[]; envelope: Record<string, unknown>; limit: number }
+export type HistoryReadOptions = {
+  projection?: 'requesters'
+  requesterIds?: string[]
+  requesterUnknown?: boolean
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+export type HistoryRead = (from: string, to: string, consume: (row: StoredPlay) => void, options?: HistoryReadOptions) => Promise<void>
+
+const SNAPSHOT_TTL = 600_000
+const SNAPSHOT_BYTES = 8 * 1024 * 1024
+const MAX_SNAPSHOTS_PER_KIND = 3
+const MAX_SINGLE_PAGES = 512
+const MAX_RETAINED_BYTES = 64 * 1024 * 1024
+const MAX_SCAN_TIME = 24_000
+const scanTimeout = () => new HistoryError('HISTORY_TIMEOUT', 'History took too long. Narrow the date range and retry.', 504)
+const scanOverflow = () => new HistoryError('HISTORY_QUERY_TOO_BROAD', 'Narrow the history date range, requester, or search text.', 422)
+const busy = () => new HistoryError('HISTORY_BUSY', 'Too many history searches are open or in progress. Try again shortly.', 429)
+const cancelled = () => new HistoryError('HISTORY_ABORTED', 'The history read was cancelled.', 499)
+
+type SnapshotRef = { owner: string; kind: string; expires: number; timer?: ReturnType<typeof setTimeout> }
+type Snapshot = SnapshotRef & { bytes: number; items: unknown[]; envelope: Record<string, unknown>; limit: number }
+type SearchWindow = { add: (row: StoredPlay) => void; commit: () => void }
+type RequesterMatch = {
+  id: string
+  username: string | null
+  avatarUrl: string | null
+  lastPlayedAt: string
+  playCount: number
+  aliases: Set<string>
+}
+
 export class HistoryRecall {
   private snapshots = new Map<string, Snapshot>()
+  private singlePages = new Map<string, SnapshotRef>()
   private reservations = new Map<string, number>()
   private contextReservations = new Map<string, number>()
   private replacements = new Set<string>()
@@ -135,18 +194,31 @@ export class HistoryRecall {
   private pendingSearches() { return [...this.reservations.values()].reduce((sum, value) => sum + value, 0) }
   private pendingContexts() { return [...this.contextReservations.values()].reduce((sum, value) => sum + value, 0) }
 
-  private reserve(owner: string, replaceSnapshot?: string) {
-    for (const [id, snapshot] of this.snapshots) if (snapshot.expires <= this.now()) this.snapshots.delete(id)
-    const active = [...this.snapshots.values()]
+  private deleteSnapshot(id: string) {
+    clearTimeout((this.snapshots.get(id) || this.singlePages.get(id))?.timer)
+    this.snapshots.delete(id)
+    this.singlePages.delete(id)
+  }
+
+  private snapshotRef(id: string) {
+    const snapshot = this.snapshots.get(id) || this.singlePages.get(id)
+    if (snapshot && snapshot.expires <= this.now()) {
+      this.deleteSnapshot(id)
+      return undefined
+    }
+    return snapshot
+  }
+
+  private reserve(owner: string, kind: string, replaceSnapshot?: string) {
+    const key = `${kind}:${owner}`
     const pending = this.pendingSearches()
-    if (active.filter((entry) => entry.owner === owner).length + (this.reservations.get(owner) || 0) - (replaceSnapshot ? 1 : 0) >= 3 ||
-      active.reduce((sum, entry) => sum + entry.bytes, 0) + (pending + 1) * 8 * 1024 * 1024 > 64 * 1024 * 1024 ||
-      pending + this.pendingContexts() >= 8 || replaceSnapshot && this.replacements.has(replaceSnapshot)) throw new HistoryError('HISTORY_BUSY', 'Close or let an older search expire before opening another.', 429)
-    this.reservations.set(owner, (this.reservations.get(owner) || 0) + 1)
+    if ((this.reservations.get(key) || 0) >= MAX_SNAPSHOTS_PER_KIND ||
+      pending + this.pendingContexts() >= 8 || replaceSnapshot && this.replacements.has(replaceSnapshot)) throw busy()
+    this.reservations.set(key, (this.reservations.get(key) || 0) + 1)
     if (replaceSnapshot) this.replacements.add(replaceSnapshot)
     return () => {
-      const count = this.reservations.get(owner)! - 1
-      if (count) this.reservations.set(owner, count); else this.reservations.delete(owner)
+      const count = this.reservations.get(key)! - 1
+      if (count) this.reservations.set(key, count); else this.reservations.delete(key)
       if (replaceSnapshot) this.replacements.delete(replaceSnapshot)
     }
   }
@@ -164,77 +236,212 @@ export class HistoryRecall {
   private freeze(owner: string, kind: string, items: unknown[], envelope: Record<string, unknown>, limit: number, replaceSnapshot?: string) {
     const id = randomUUID()
     const capturedAt = this.now()
-    const expires = capturedAt + 600_000
+    const expires = capturedAt + SNAPSHOT_TTL
     const snapshot = { id, capturedAt: new Date(capturedAt).toISOString(), expiresAt: new Date(expires).toISOString() }
     const serialized = JSON.stringify({ items, envelope: { ...envelope, snapshot, coverage: historyCoverage, contractVersion: '1.1.0' } })
     const bytes = Buffer.byteLength(serialized)
-    if (bytes > 8 * 1024 * 1024) throw new HistoryError('HISTORY_QUERY_TOO_BROAD', 'Narrow the history search.', 422)
-    const copy = JSON.parse(serialized)
-    if (replaceSnapshot) this.snapshots.delete(replaceSnapshot)
-    this.snapshots.set(id, { owner, kind, expires, bytes, ...copy, limit })
-    return this.page(id, 0)
+    if (bytes > SNAPSHOT_BYTES) throw scanOverflow()
+    const hasMore = items.length > limit
+    if (hasMore) {
+      for (const id of this.snapshots.keys()) this.snapshotRef(id)
+      let active = 0
+      let retainedBytes = bytes
+      for (const [activeId, entry] of this.snapshots) {
+        if (activeId === replaceSnapshot) continue
+        if (entry.owner === owner && entry.kind === kind) active += 1
+        retainedBytes += entry.bytes
+      }
+      if (active >= MAX_SNAPSHOTS_PER_KIND || retainedBytes > MAX_RETAINED_BYTES) throw busy()
+    }
+
+    const copy = JSON.parse(serialized) as Pick<Snapshot, 'items' | 'envelope'>
+    const entry: Snapshot = { owner, kind, expires, bytes, ...copy, limit }
+    const result = this.page(id, entry, 0)
+    if (replaceSnapshot) this.deleteSnapshot(replaceSnapshot)
+    const timer = setTimeout(() => this.deleteSnapshot(id), SNAPSHOT_TTL)
+    timer.unref()
+    if (hasMore) this.snapshots.set(id, { ...entry, timer })
+    else {
+      // Single-page responses need only enough state to authorize replacement.
+      if (this.singlePages.size >= MAX_SINGLE_PAGES) this.deleteSnapshot(this.singlePages.keys().next().value!)
+      this.singlePages.set(id, { owner, kind, expires, timer })
+    }
+    return result
   }
 
-  private page(id: string, offset: number): Record<string, any> {
-    const snapshot = this.snapshots.get(id)!
+  private page(id: string, snapshot: Snapshot, offset: number): Record<string, any> {
     const items = snapshot.items.slice(offset, offset + snapshot.limit)
     const hasMore = offset + items.length < snapshot.items.length
     const nextCursor = hasMore ? this.signer.sign('hc1', { id, offset: offset + items.length, owner: snapshot.owner, kind: snapshot.kind, expires: snapshot.expires }) : null
     return structuredClone({ ...snapshot.envelope, items, nextCursor, page: { limit: snapshot.limit, returned: items.length, hasMore, nextCursor } })
   }
 
-  async search(owner: string, query: Record<string, unknown>, kind = 'plays'): Promise<Record<string, any>> {
+  private async scanSearch(filters: RecallFilters, options: HistoryReadOptions, startWindow: () => SearchWindow) {
+    const started = this.now()
+    const from = Date.parse(filters.scanFrom)
+    const to = Date.parse(filters.scanTo)
+    const requesters = options.projection === 'requesters'
+    const maxWindow = (requesters ? 365 : 90) * DAY
+    const maxCandidates = requesters ? 250_000 : 100_000
+    let reads = 0
+    let candidates = 0
+    const readWindow = async (start: number, stop: number): Promise<void> => {
+      if (options.signal?.aborted) throw cancelled()
+      const remaining = MAX_SCAN_TIME - (this.now() - started)
+      if (++reads > 128 || remaining <= 0) throw scanTimeout()
+      const window = startWindow()
+      let consumerFailed = false
+      try {
+        await this.read(new Date(start).toISOString(), new Date(stop).toISOString(), (row) => {
+          try {
+            if (++candidates > maxCandidates) throw scanOverflow()
+            window.add(row)
+          } catch (error) {
+            consumerFailed = true
+            throw error
+          }
+        }, { ...options, timeoutMs: Math.min(8000, remaining) })
+      } catch (error) {
+        if (consumerFailed || !(error instanceof HistoryError) || !['HISTORY_TIMEOUT', 'HISTORY_QUERY_TOO_BROAD'].includes(error.code) || stop - start <= 1) throw error
+        // Retrying a partial window must never count any of its rows twice.
+        const middle = Math.floor((start + stop) / 2)
+        await readWindow(middle, stop)
+        await readWindow(start, middle)
+        return
+      }
+      if (options.signal?.aborted) throw cancelled()
+      window.commit()
+    }
+    for (let stop = to; stop > from; stop -= maxWindow) {
+      await readWindow(Math.max(from, stop - maxWindow), stop)
+    }
+  }
+
+  private async searchPlays(filters: RecallFilters, options: HistoryReadOptions) {
+    const matcher = recallMatcher(filters)
+    const plays: Array<RecallPlay & { local: ReturnType<typeof localCalendar> }> = []
+    let bytes = 0
+    await this.scanSearch(filters, options, () => {
+      const staged: typeof plays = []
+      let stagedBytes = 0
+      return {
+        add: (row) => {
+          const playedAt = exactTime(row.time)
+          const requester = normalizeStoredRequester(row)
+          if (!matcher.requester(requester) || !matcher.time(playedAt)) return
+          const play = normalizeStoredPlay(row, this.dataset, this.signer, playedAt, requester)
+          if (!matcher.track(play.track)) return
+          const item = { ...play, local: localCalendar(playedAt, filters.timezone, filters.timeFrom, filters.timeTo) }
+          stagedBytes += Buffer.byteLength(JSON.stringify(item))
+          if (plays.length + staged.length >= 10_000 || bytes + stagedBytes > SNAPSHOT_BYTES) throw scanOverflow()
+          staged.push(item)
+        },
+        commit: () => {
+          bytes += stagedBytes
+          plays.push(...staged)
+        },
+      }
+    })
+    const direction = filters.order === 'asc' ? 1 : -1
+    plays.sort((a, b) => {
+      const left = a.playedAt === b.playedAt ? a.playId : a.playedAt
+      const right = a.playedAt === b.playedAt ? b.playId : b.playedAt
+      return (left < right ? -1 : left > right ? 1 : 0) * direction
+    })
+    return plays
+  }
+
+  private async searchRequesters(filters: RecallFilters, options: HistoryReadOptions) {
+    if (filters.requesterUnknown) return []
+    const matcher = recallMatcher(filters)
+    const requesters = new Map<string, RequesterMatch>()
+    const profileBytes = (entry: RequesterMatch) => Buffer.byteLength(entry.username || '') + Buffer.byteLength(entry.avatarUrl || '')
+    let bytes = 0
+    await this.scanSearch(filters, { ...options, projection: filters.sources.length ? undefined : 'requesters' }, () => {
+      const staged = new Map<string, RequesterMatch>()
+      let stagedBytes = 0
+      return {
+        add: (row) => {
+          const requester = normalizeStoredRequester(row)
+          if (!requester || !matcher.requester(requester)) return
+          const playedAt = exactTime(row.time)
+          if (!matcher.time(playedAt)) return
+          if (filters.sources.length && !matcher.track(normalizeStoredPlay(row, this.dataset, this.signer, playedAt, requester).track, false)) return
+
+          let entry = staged.get(requester.id)
+          if (!entry) {
+            entry = { id: requester.id, username: null, avatarUrl: null, lastPlayedAt: playedAt, playCount: 0, aliases: new Set() }
+            staged.set(requester.id, entry)
+            if (staged.size > 1000) throw scanOverflow()
+          }
+          if (!entry.playCount || playedAt >= entry.lastPlayedAt) {
+            stagedBytes -= profileBytes(entry)
+            entry.lastPlayedAt = playedAt
+            entry.username = requester.usernameAtPlay
+            entry.avatarUrl = requester.avatarUrlAtPlay
+            stagedBytes += profileBytes(entry)
+          }
+          if (requester.usernameAtPlay && !entry.aliases.has(requester.usernameAtPlay)) {
+            entry.aliases.add(requester.usernameAtPlay)
+            stagedBytes += Buffer.byteLength(requester.usernameAtPlay)
+          }
+          if (stagedBytes > SNAPSHOT_BYTES) throw scanOverflow()
+          entry.playCount += 1
+        },
+        commit: () => {
+          for (const [id, entry] of staged) {
+            const newer = requesters.get(id)
+            if (newer) newer.playCount += entry.playCount
+            else {
+              requesters.set(id, { ...entry, aliases: new Set() })
+              bytes += profileBytes(entry)
+            }
+            const aliases = requesters.get(id)!.aliases
+            for (const alias of entry.aliases) {
+              if (aliases.has(alias)) continue
+              aliases.add(alias)
+              bytes += Buffer.byteLength(alias)
+            }
+          }
+          if (requesters.size > 1000 || bytes > SNAPSHOT_BYTES) throw scanOverflow()
+        },
+      }
+    })
+    return [...requesters.values()]
+      .filter((entry) => matcher.aliases(entry.aliases))
+      .sort((a, b) => a.id < b.id ? -1 : 1)
+      .map((entry) => ({ ...entry, aliases: [...entry.aliases].sort() }))
+  }
+
+  async search(owner: string, query: Record<string, unknown>, kind = 'plays', signal?: AbortSignal): Promise<Record<string, any>> {
     if (query.cursor !== undefined) {
       if (Object.keys(query).length !== 1 || typeof query.cursor !== 'string') throw new HistoryError('INVALID_CURSOR', 'Use only cursor when continuing a search.')
       const cursor = this.signer.read<{ id: string; offset: number; owner: string; kind: string; expires: number }>('hc1', query.cursor)
       if (cursor.owner !== owner || cursor.kind !== kind) throw new HistoryError('HISTORY_PLAY_NOT_FOUND', 'History snapshot not found.', 404)
       const snapshot = this.snapshots.get(cursor.id)
-      if (!snapshot || snapshot.expires <= this.now()) throw new HistoryError('HISTORY_SNAPSHOT_EXPIRED', 'This search expired. Run a fresh search.', 410)
+      if (!snapshot || !this.snapshotRef(cursor.id)) throw new HistoryError('HISTORY_SNAPSHOT_EXPIRED', 'This search expired. Run a fresh search.', 410)
       if (!Number.isInteger(cursor.offset) || cursor.offset < 0 || cursor.offset >= snapshot.items.length) throw new HistoryError('INVALID_CURSOR', 'Invalid history cursor.')
-      return this.page(cursor.id, cursor.offset)
+      return this.page(cursor.id, snapshot, cursor.offset)
     }
     const { replaceSnapshot, ...filtersQuery } = query
     const filters = parseRecallFilters(filtersQuery, this.now(), kind === 'requesters')
     if (replaceSnapshot !== undefined) {
       if (typeof replaceSnapshot !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(replaceSnapshot)) throw invalid()
-      const previous = this.snapshots.get(replaceSnapshot)
-      if (!previous || previous.expires <= this.now()) throw new HistoryError('HISTORY_SNAPSHOT_EXPIRED', 'This search expired. Run a fresh search.', 410)
+      const previous = this.snapshotRef(replaceSnapshot)
+      if (!previous) throw new HistoryError('HISTORY_SNAPSHOT_EXPIRED', 'This search expired. Run a fresh search.', 410)
       if (previous.owner !== owner || previous.kind !== kind) throw new HistoryError('HISTORY_PLAY_NOT_FOUND', 'History snapshot not found.', 404)
     }
-    const release = this.reserve(owner, replaceSnapshot as string | undefined)
+    if (signal?.aborted) throw cancelled()
+    const release = this.reserve(owner, kind, replaceSnapshot)
+    const options = { requesterIds: filters.requesterIds, requesterUnknown: filters.requesterUnknown, signal }
     try {
-      const plays: Array<RecallPlay & { local: ReturnType<typeof localCalendar> }> = []
-      const requesters = new Map<string, { id: string; username: string | null; avatarUrl: string | null; lastPlayedAt: string; playCount: number; aliases: Set<string> }>()
-      let matches = 0
-      let bytes = 0
-      await this.read(filters.scanFrom, filters.scanTo, (row) => {
-        const play = normalizeStoredPlay(row, this.dataset, this.signer)
-        if (!matchesRecall(play, kind === 'requesters' ? { ...filters, q: '' } : filters)) return
-        if (kind === 'requesters') {
-          if (!play.requester) return
-          const previous = requesters.get(play.requester.id)
-          const newest = !previous || comparePlays({ playedAt: previous.lastPlayedAt, playId: '' }, play) < 0
-          const entry = previous || { id: play.requester.id, username: null, avatarUrl: null, lastPlayedAt: play.playedAt, playCount: 0, aliases: new Set<string>() }
-          if (newest) { entry.username = play.requester.usernameAtPlay; entry.avatarUrl = play.requester.avatarUrlAtPlay; entry.lastPlayedAt = play.playedAt }
-          if (play.requester.usernameAtPlay) entry.aliases.add(play.requester.usernameAtPlay)
-          entry.playCount += 1
-          requesters.set(entry.id, entry)
-          if (requesters.size > 1000) throw new HistoryError('HISTORY_QUERY_TOO_BROAD', 'Narrow the requester date range.', 422)
-        } else {
-          matches += 1
-          const item = { ...play, local: localCalendar(play.playedAt, filters.timezone, filters.timeFrom, filters.timeTo) }
-          bytes += Buffer.byteLength(JSON.stringify(item))
-          if (matches > 10_000 || bytes > 8 * 1024 * 1024) throw new HistoryError('HISTORY_QUERY_TOO_BROAD', 'Narrow the history search.', 422)
-          plays.push(item)
-        }
-      })
       if (kind === 'requesters') {
-        const terms = fold(filters.q).split(/\s+/).filter(Boolean)
-        const items = [...requesters.values()].filter((entry) => terms.every((term) => fold([...entry.aliases].join(' ')).includes(term))).sort((a, b) => a.id < b.id ? -1 : 1).map((entry) => ({ ...entry, aliases: [...entry.aliases].sort() }))
-        return this.freeze(owner, kind, items, { timezone: filters.timezone, filters, counts: { totalMatchedRequesters: items.length, exact: true } }, filters.limit, replaceSnapshot as string | undefined)
+        const items = await this.searchRequesters(filters, options)
+        if (signal?.aborted) throw cancelled()
+        return this.freeze(owner, kind, items, { timezone: filters.timezone, filters, counts: { totalMatchedRequesters: items.length, exact: true } }, filters.limit, replaceSnapshot)
       }
-      plays.sort((a, b) => comparePlays(a, b) * (filters.order === 'asc' ? 1 : -1))
-      return this.freeze(owner, kind, plays, { timezone: filters.timezone, range: filters.range, filters, counts: { totalMatchedPlays: plays.length, exact: true } }, filters.limit, replaceSnapshot as string | undefined)
+      const plays = await this.searchPlays(filters, options)
+      return this.freeze(owner, kind, plays, { timezone: filters.timezone, range: filters.range, filters, counts: { totalMatchedPlays: plays.length, exact: true } }, filters.limit, replaceSnapshot)
     } finally { release() }
   }
 

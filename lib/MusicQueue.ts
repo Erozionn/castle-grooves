@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { VoiceBasedChannel, GuildMember, Message } from 'discord.js'
-import { Player as ShoukakuPlayer } from 'shoukaku'
+import { Constants, Player as ShoukakuPlayer } from 'shoukaku'
 
 import ENV from '@constants/Env'
 import { logLatency, startLatencyTimer } from '@utils/latency'
@@ -83,9 +83,7 @@ export class MusicQueue {
    * Connect to voice channel
    */
   private async connect(): Promise<void> {
-    // Check if we have a valid connection (not just that the object exists)
-    // Verify node state to ensure it's actually connected (state 2 = CONNECTED)
-    if (this.connection && this.player?.node?.state === 2) {
+    if (this.connection && this.player?.node?.state === Constants.State.CONNECTED) {
       return
     }
 
