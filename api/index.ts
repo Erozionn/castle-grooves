@@ -298,9 +298,23 @@ function initApi(client: ClientType): Server {
     const history = await getSongsPlayedStrict(range, limit)
     response.json({ items: history.map((item) => ({ playedAt: item._time, title: item.songTitle, uri: item.songUrl, artworkUrl: item.songThumbnail, requester: { id: item.requestedById, username: item.requestedByUsername, avatarUrl: item.requestedByAvatar }, source: item.source })) })
   }))
-  app.get('/api/v1/history/plays', protectedRoute(false, async (request, response, user) => {
+  const sendHistorySearch = async (request: ApiRequest, response: Response, owner: string, kind = 'plays') => {
+    if (response.destroyed) return
     assertHistoryScope(guildId)
-    response.json(await history.search(user.id, request.query))
+    const abort = new AbortController()
+    const onClose = () => abort.abort()
+    response.once('close', onClose)
+    try {
+      const result = await history.search(owner, request.query, kind, abort.signal)
+      if (!abort.signal.aborted) response.json(result)
+    } catch (error) {
+      if (!abort.signal.aborted) throw error
+    } finally {
+      response.off('close', onClose)
+    }
+  }
+  app.get('/api/v1/history/plays', protectedRoute(false, async (request, response, user) => {
+    await sendHistorySearch(request, response, user.id)
   }))
   app.get('/api/v1/history/curation', protectedRoute(false, async (request, response, user, member) => {
     assertHistoryScope(guildId)
@@ -331,8 +345,7 @@ function initApi(client: ClientType): Server {
     response.json(await curation.artistSummary(name, typeof request.query.timezone === 'string' ? request.query.timezone : 'America/Toronto'))
   }))
   app.get('/api/v1/history/requesters', protectedRoute(false, async (request, response, user) => {
-    assertHistoryScope(guildId)
-    response.json(await history.search(user.id, request.query, 'requesters'))
+    await sendHistorySearch(request, response, user.id, 'requesters')
   }))
   app.get('/api/v1/history/insights', protectedRoute(false, async (request, response) => {
     assertHistoryScope(guildId)

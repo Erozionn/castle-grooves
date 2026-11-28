@@ -1,5 +1,5 @@
 import { comparePlays, HistoryError, normalizeStoredPlay, type HistorySigner, type RecallPlay } from './historyIdentity'
-import { historyCoverage, localCalendar, validateTimezone, type HistoryRead } from './historyRecall'
+import { historyCoverage, localCalendar, validateTimezone, type HistoryRead, type HistoryReadOptions } from './historyRecall'
 
 const SCAN_HORIZON_MS = 90 * 86_400_000
 const SCAN_WINDOW_MS = 30 * 86_400_000
@@ -98,7 +98,7 @@ export class HistoryCuration {
   // Store UTC records once per subject, so timezone aliases cannot multiply memory use.
   private snapshots = new Map<string, { expires: number; pending: boolean; timer?: ReturnType<typeof setTimeout>; promise: ReturnType<HistoryCuration['readHistory']> }>()
 
-  private async scan(timezone: string, key = 'all', matches: (play: RecallPlay) => boolean = () => true) {
+  private async scan(timezone: string, key = 'all', matches: (play: RecallPlay) => boolean = () => true, options?: HistoryReadOptions) {
     validateTimezone(timezone)
     for (const [id, entry] of this.snapshots) if (!entry.pending && entry.expires <= this.now()) {
       clearTimeout(entry.timer)
@@ -112,7 +112,7 @@ export class HistoryCuration {
         clearTimeout(oldest[1].timer)
         this.snapshots.delete(oldest[0])
       }
-      const entry = { expires: Infinity, pending: true, timer: undefined as ReturnType<typeof setTimeout> | undefined, promise: this.readHistory(matches) }
+      const entry = { expires: Infinity, pending: true, timer: undefined as ReturnType<typeof setTimeout> | undefined, promise: this.readHistory(matches, options) }
       this.snapshots.set(key, entry)
       entry.promise = entry.promise.then((snapshot) => {
         entry.pending = false
@@ -127,7 +127,7 @@ export class HistoryCuration {
     return { ...snapshot, plays: snapshot.plays.map((play) => ({ ...play, local: localCalendar(play.playedAt, timezone) })) }
   }
 
-  private async readHistory(matches: (play: RecallPlay) => boolean) {
+  private async readHistory(matches: (play: RecallPlay) => boolean, options?: HistoryReadOptions) {
     const capturedAt = this.now()
     const plays = new BoundedPlays()
     let reads = 0
@@ -140,7 +140,7 @@ export class HistoryCuration {
         await this.read(new Date(from).toISOString(), new Date(to).toISOString(), (row) => {
           const play = normalizeStoredPlay(row, this.dataset, this.signer)
           if (matches(play)) window.add(play)
-        })
+        }, options)
       } catch (error) {
         if (!(error instanceof HistoryError) || !['HISTORY_QUERY_TOO_BROAD', 'HISTORY_TIMEOUT'].includes(error.code) || to - from <= 1) throw error
         window.clear()
@@ -169,7 +169,7 @@ export class HistoryCuration {
 
   async requesterSummary(id: string, timezone: string) {
     if (!/^\d{17,20}$/.test(id)) throw new HistoryError('INVALID_REQUESTER_ID', 'Invalid requester ID.')
-    const snapshot = await this.scan(timezone, `requester:${id}`, (play) => play.requester?.id === id)
+    const snapshot = await this.scan(timezone, `requester:${id}`, (play) => play.requester?.id === id, { requesterIds: [id] })
     const plays = snapshot.plays
     if (!plays.length) throw new HistoryError('HISTORY_REQUESTER_NOT_FOUND', 'No recorded requests for this member in the last 90 days.', 404)
     const aliases = [...new Set(plays.map((play) => play.requester?.usernameAtPlay).filter((name): name is string => !!name))]

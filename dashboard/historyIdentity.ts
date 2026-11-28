@@ -125,14 +125,20 @@ export const trackIdentity = (fields: Record<string, unknown>, sourceValue: unkn
   }
 }
 
-export const normalizeStoredPlay = (row: StoredPlay, dataset: string, signer: HistorySigner) => {
+export const normalizeStoredRequester = (row: StoredPlay) => {
+  const id = clean(row.tags.requestedById)
+  return id && /^\d{17,20}$/.test(id)
+    ? { id, usernameAtPlay: clean(row.fields.requestedByUsername), avatarUrlAtPlay: clean(row.fields.requestedByAvatar) }
+    : null
+}
+
+export const normalizeStoredPlay = (row: StoredPlay, dataset: string, signer: HistorySigner, playedAt = exactTime(row.time), requester = normalizeStoredRequester(row)) => {
   const tags = Object.fromEntries(Object.entries(row.tags).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
-  const playId = signer.sign('p1', { dataset, time: exactTime(row.time), tags })
-  const requesterId = clean(tags.requestedById)
+  const playId = signer.sign('p1', { dataset, time: playedAt, tags })
   return {
-    playId, playedAt: exactTime(row.time), eventKind: 'track_start' as const, dataset: 'song_play' as const,
+    playId, playedAt, eventKind: 'track_start' as const, dataset: 'song_play' as const,
     ...trackIdentity(row.fields, tags.source, playId),
-    requester: requesterId && /^\d{17,20}$/.test(requesterId) ? { id: requesterId, usernameAtPlay: clean(row.fields.requestedByUsername), avatarUrlAtPlay: clean(row.fields.requestedByAvatar) } : null,
+    requester,
   }
 }
 export type RecallPlay = ReturnType<typeof normalizeStoredPlay>

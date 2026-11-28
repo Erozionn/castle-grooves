@@ -228,3 +228,17 @@ test('oversized history retries stop at the summary time budget', async () => {
   await assert.rejects(service.curation('recent', timezone, [], []), { code: 'HISTORY_TIMEOUT' })
   assert.equal(reads, 1)
 })
+
+
+test('requester summary sends the subject filter to every provider read', async () => {
+  const rows = [row(60, 'lmnopqrstuv', 'Older', memberB)]
+  let reads = 0
+  const read: HistoryRead = async (from, to, consume, options) => {
+    reads += 1
+    assert.deepEqual(options?.requesterIds, [memberB])
+    await readRows(rows)(from, to, consume)
+  }
+  const service = new HistoryCuration('test', signer, read, () => now)
+  assert.equal((await service.requesterSummary(memberB, timezone)).totalStarts, 1)
+  assert.equal(reads, defaultWindows)
+})
