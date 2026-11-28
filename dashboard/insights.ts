@@ -18,6 +18,34 @@ export type HistoryInsights = {
 export const HISTORY_INSIGHTS_MAX_PLAYS = 1000
 export const ROOM_PICK_LIMIT = 3
 
+type PageReader = typeof getHistoryPageStrict
+
+/** Read from newest to oldest so a yearly chart can stop once its sample is full. */
+export async function readRecentStarts(range: HistoryRange, read: PageReader = getHistoryPageStrict, now = Date.now()) {
+  const day = 86_400_000
+  const horizon = now - { '24h': 1, weekly: 7, monthly: 30, yearly: 365 }[range] * day
+  const items: HistoryPlay[] = []
+  let end = now
+  let windowDays = 7
+
+  while (end > horizon) {
+    const start = Math.max(horizon, end - windowDays * day)
+    const remaining = HISTORY_INSIGHTS_MAX_PLAYS - items.length
+    const page = await read({
+      range,
+      from: new Date(start).toISOString(),
+      to: new Date(end).toISOString(),
+      limit: Math.max(1, remaining),
+    })
+    if (!remaining && page.items.length) return { items, isTruncated: true }
+    items.push(...page.items)
+    if (page.nextCursor) return { items, isTruncated: true }
+    end = start
+    windowDays = Math.min(30, windowDays * 2)
+  }
+  return { items, isTruncated: false }
+}
+
 type RoomMember = { id: string; username: string; avatarUrl: string }
 type RoomPick = { play: HistoryPlay; playCount: number; lastPlayedAt: string }
 
@@ -55,15 +83,15 @@ export const rankRoomPicks = (members: RoomMember[], plays: HistoryPlay[]) => {
 }
 
 export const getHistoryRoomPicksStrict = async (range: HistoryRange, members: RoomMember[]) => {
-  const page = await getHistoryPageStrict({ range, limit: HISTORY_INSIGHTS_MAX_PLAYS })
+  const page = await readRecentStarts(range)
   return {
-    isTruncated: Boolean(page.nextCursor),
+    isTruncated: page.isTruncated,
     members: rankRoomPicks(members, page.items),
   }
 }
 
 export const getHistoryInsightsStrict = async (range: HistoryRange, timezone: string): Promise<HistoryInsights> => {
-  const page = await getHistoryPageStrict({ range, limit: HISTORY_INSIGHTS_MAX_PLAYS })
+  const page = await readRecentStarts(range)
   const daily = new Map<string, number>()
   const weekdayHours = new Map<string, number>()
   const artists = new Map<string, number>()
@@ -89,18 +117,18 @@ export const getHistoryInsightsStrict = async (range: HistoryRange, timezone: st
     }
     if (play.requester?.id && play.requester.usernameAtPlay) {
       const known = requesters.get(play.requester.id)
-      requesters.set(play.requester.id, { id: play.requester.id, username: play.requester.usernameAtPlay, starts: (known?.starts || 0) + 1 })
+      requesters.set(play.requester.id, { id: play.requester.id, username: known?.username ?? play.requester.usernameAtPlay, starts: (known?.starts || 0) + 1 })
     }
   }
-  const ranked = (values: Map<string, number>, label: 'artist') => [...values.entries()].sort((left, right) => right[1] - left[1]).slice(0, 5).map(([name, starts]) => ({ artist: name, starts }))
+  const ranked = (values: Map<string, number>) => [...values.entries()].sort((left, right) => right[1] - left[1]).slice(0, 5).map(([name, starts]) => ({ artist: name, starts }))
   return {
     timezone,
     range,
     totalStarts: page.items.length,
-    isTruncated: Boolean(page.nextCursor),
-    daily: [...daily.entries()].map(([date, starts]) => ({ date, starts })),
+    isTruncated: page.isTruncated,
+    daily: [...daily.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([date, starts]) => ({ date, starts })),
     weekdayHours: [...weekdayHours.entries()].map(([key, starts]) => { const [weekday, hour] = key.split('-').map(Number); return { weekday, hour, starts } }),
-    topArtists: ranked(artists, 'artist'),
+    topArtists: ranked(artists),
     topTracks: [...tracks.values()].sort((left, right) => right.starts - left.starts).slice(0, 5),
     risingTracks: [...tracks.values()].filter((track) => track.recentStarts > track.previousStarts).sort((left, right) => (right.recentStarts - right.previousStarts) - (left.recentStarts - left.previousStarts) || right.recentStarts - left.recentStarts).slice(0, 5).map(({ title, artist, uri, recentStarts, previousStarts }) => ({ title, artist, uri, recentStarts, previousStarts })),
     topRequesters: [...requesters.values()].sort((left, right) => right.starts - left.starts).slice(0, 5),
